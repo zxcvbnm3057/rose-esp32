@@ -48,6 +48,19 @@ def gateway_identifier(entry=None) -> tuple[str, str]:
 	return DOMAIN, scoped_id(entry, "platform")
 
 
+def ble_subentry(entry):
+	return next((item for item in entry.subentries.values() if item.subentry_type == SUBENTRY_TYPE_BLE), None)
+
+
+def ble_controller_device_info(entry):
+	return {
+		"identifiers": {(DOMAIN, scoped_id(entry, "bluetooth_controller"))},
+		"name": "BLE Controller",
+		"manufacturer": "Rose",
+		"via_device": gateway_identifier(entry),
+	}
+
+
 def satellite_device_info(entry):
 	return {
 		"identifiers": {(DOMAIN, scoped_id(entry, "satellite"))},

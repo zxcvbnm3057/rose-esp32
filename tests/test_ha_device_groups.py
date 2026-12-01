@@ -97,3 +97,22 @@ def test_direct_boards_do_not_merge_same_ble_peer(monkeypatch):
     first, second = [module.device_group_specs(entry, {})[0] for entry in entries]
     assert first["identifier"] != second["identifier"]
     assert "connection" not in first and "connection" not in second
+
+
+def test_direct_ble_controller_is_registered_without_paired_devices(monkeypatch):
+    module = load_device_groups(monkeypatch)
+    calls = []
+    registry = types.SimpleNamespace(async_get_or_create=lambda **kwargs: calls.append(kwargs))
+    entry = types.SimpleNamespace(
+        entry_id="entry", unique_id="board", title="Living room ESP32", data={"host": "rose.local"},
+        subentries={"ble-id": types.SimpleNamespace(subentry_id="ble-id", subentry_type="ble", data={"ble_devices": []})},
+    )
+
+    module.prepare_device_registry(registry, entry, {})
+
+    board, controller = calls
+    assert board["identifiers"] == {("rose", "board_platform")}
+    assert "config_subentry_id" not in board
+    assert controller["identifiers"] == {("rose", "board_bluetooth_controller")}
+    assert controller["config_subentry_id"] == "ble-id"
+    assert controller["via_device"] == ("rose", "board_platform")

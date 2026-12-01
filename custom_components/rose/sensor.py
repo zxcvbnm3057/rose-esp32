@@ -12,7 +12,7 @@ from .client import RoseApiError
 from .binary_sensor import RoseBleOnlineSensor
 from .const import (
     CONF_BLE_DEVICES, DOMAIN, SUBENTRY_TYPE_BLE, SUBENTRY_TYPE_SENSOR, configured_subentries,
-    gateway_identifier, is_direct, scoped_id,
+    ble_controller_device_info, ble_subentry, gateway_identifier, is_direct, scoped_id,
 )
 from .protocols.dht11 import DHT11_START_SIGNAL, Dht11DecodeError, decode_dht11_signal
 
@@ -22,7 +22,10 @@ LOGGER = logging.getLogger(__name__)
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
     if is_direct(entry):
-        async_add_entities([RosePairingPin(runtime["coordinator"], entry)])
+        async_add_entities(
+            [RosePairingPin(runtime["coordinator"], entry)],
+            config_subentry_id=ble_subentry(entry).subentry_id,
+        )
         for subentry_id, subentry in entry.subentries.items():
             if subentry.subentry_type == SUBENTRY_TYPE_BLE:
                 async_add_entities(
@@ -113,7 +116,7 @@ class RosePairingPin(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator, entry):
         super().__init__(coordinator)
         self._attr_unique_id = scoped_id(entry, "rose_ble_pairing_pin")
-        self._attr_device_info = {"identifiers": {gateway_identifier(entry)}}
+        self._attr_device_info = ble_controller_device_info(entry)
 
     @property
     def native_value(self):

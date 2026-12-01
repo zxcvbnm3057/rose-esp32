@@ -8,6 +8,8 @@ from .const import (
     SUBENTRY_TYPE_BLE,
     SUBENTRY_TYPE_CLIMATE,
     SUBENTRY_TYPE_LIGHT,
+    ble_controller_device_info,
+    ble_subentry,
     climate_protocol_name,
     device_kind,
     gateway_identifier,
@@ -64,6 +66,12 @@ def prepare_device_registry(device_registry, entry, ble_states: dict) -> None:
         name=entry.title if is_direct(entry) else "Rose Platform",
         manufacturer="Rose",
     )
+    if is_direct(entry):
+        device_registry.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            config_subentry_id=ble_subentry(entry).subentry_id,
+            **ble_controller_device_info(entry),
+        )
     for spec in device_group_specs(entry, ble_states):
         identifiers_connections = {"identifiers": {spec["identifier"]}}
         if "connection" in spec:

@@ -11,6 +11,8 @@ from .ports import audio_pins
 from .const import (
     DOMAIN,
     SUBENTRY_TYPE_CLIMATE,
+    ble_controller_device_info,
+    ble_subentry,
     climate_protocol_name,
     configured_subentries,
     gateway_identifier,
@@ -43,7 +45,10 @@ OPTION_MODES = {
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
     if is_direct(entry):
-        async_add_entities([RosePairingSwitch(runtime["coordinator"], entry)])
+        async_add_entities(
+            [RosePairingSwitch(runtime["coordinator"], entry)],
+            config_subentry_id=ble_subentry(entry).subentry_id,
+        )
         if (subentry_id := satellite_subentry_id(entry)) and (pins := audio_pins(entry)):
             async_add_entities([RoseAudioSwitch(runtime, entry, pins)], config_subentry_id=subentry_id)
     for subentry_id, key, config in configured_subentries(entry, SUBENTRY_TYPE_CLIMATE):
@@ -158,7 +163,7 @@ class RosePairingSwitch(CoordinatorEntity, SwitchEntity):
     def __init__(self, coordinator, entry):
         super().__init__(coordinator)
         self._attr_unique_id = scoped_id(entry, "rose_ble_pairing")
-        self._attr_device_info = {"identifiers": {gateway_identifier(entry)}}
+        self._attr_device_info = ble_controller_device_info(entry)
 
     @property
     def available(self):

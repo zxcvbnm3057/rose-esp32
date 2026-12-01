@@ -37,6 +37,7 @@ from .const import (
     SUBENTRY_TYPE_MICROPHONE,
     SUBENTRY_TYPE_SPEAKER,
     SUBENTRY_TYPE_SENSOR,
+    ble_subentry,
     device_kind,
     gateway_identifier,
     is_direct,
@@ -63,19 +64,25 @@ def _prepare_device_registry(hass: HomeAssistant, entry: ConfigEntry, coordinato
     prepare_device_registry(device_registry, entry, ble_states)
 
 
+def _ensure_ble_subentry(hass, entry):
+    subentry = ble_subentry(entry)
+    if subentry is None:
+        subentry = ConfigSubentry(
+            data=MappingProxyType({CONF_BLE_DEVICES: list(entry.options.get(CONF_BLE_DEVICES, ()))}),
+            subentry_type=SUBENTRY_TYPE_BLE, title="BLE devices", unique_id="ble_devices",
+        )
+        hass.config_entries.async_add_subentry(entry, subentry)
+    return subentry
+
+
 def _sync_ble_bonds(hass, entry, bonds, *, remove_missing=True):
     """Mirror a confirmed ESP32 bond snapshot; presence does not affect membership."""
-    subentry = next((item for item in entry.subentries.values() if item.subentry_type == SUBENTRY_TYPE_BLE), None)
-    previous = set(subentry.data.get(CONF_BLE_DEVICES, ())) if subentry else set()
+    subentry = _ensure_ble_subentry(hass, entry)
+    previous = set(subentry.data.get(CONF_BLE_DEVICES, ()))
     if bonds == previous:
         return
-    data = MappingProxyType({CONF_BLE_DEVICES: sorted(bonds)})
-    if subentry is None:
-        hass.config_entries.async_add_subentry(entry, ConfigSubentry(
-            data=data, subentry_type=SUBENTRY_TYPE_BLE, title="BLE devices", unique_id="ble_devices",
-        ))
-    else:
-        hass.config_entries.async_update_subentry(entry, subentry, data=data)
+    data = MappingProxyType({**subentry.data, CONF_BLE_DEVICES: sorted(bonds)})
+    hass.config_entries.async_update_subentry(entry, subentry, data=data)
     if remove_missing:
         registry = dr.async_get(hass)
         for mac in previous - bonds:
@@ -131,6 +138,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     direct = is_direct(entry)
     if direct:
+        _ensure_ble_subentry(hass, entry)
         client = RoseDirectClient(
             entry.data[CONF_HOST], entry.data[CONF_PORT], entry.data[CONF_TOKEN],
             expected_id=entry.unique_id,
@@ -198,7 +206,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 options={**entry.options, CONF_BLE_DEVICES: sorted(set(existing_macs))},
             )
     legacy_ble_devices = entry.options.get(CONF_BLE_DEVICES, [])
-    if legacy_ble_devices and not any(
+    if not direct and legacy_ble_devices and not any(
         subentry.subentry_type == SUBENTRY_TYPE_BLE
         for subentry in entry.subentries.values()
     ):

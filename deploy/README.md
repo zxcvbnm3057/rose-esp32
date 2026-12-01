@@ -73,7 +73,7 @@ Rose 最低要求 Home Assistant 2025.3。设备配置已从旧 `entry.options` 
 - `binary_sensor.rose_platform_esp32_connection`
 - `climate.bedroom_ac`（实体 ID 由 HA 名称规则生成）
 - 客厅灯与卧室灯 `light` 实体
-- 每台直连板有 BLE 配对开关和只读 PIN 传感器；每个已选择跟踪的 BLE 设备有 RSSI、在家二元传感器和 `device_tracker`
+- 直连 ESP32 主板只显示连接状态。BLE 子条目即使没有配对设备也会保留，其中的 BLE Controller 提供配对开关和只读 PIN；已配对设备继续单独显示在同一子条目下。
 
 配对 PIN 会作为 HA 实体状态公开给有权查看实体的用户。若使用 Recorder，在 `recorder.exclude.entities` 中加入各板的 PIN 传感器实际实体 ID，避免保存历史；关闭配对、到期或断线会清空当前 PIN。
 
