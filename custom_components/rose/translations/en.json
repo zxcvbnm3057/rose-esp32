@@ -2,13 +2,25 @@
     "config": {
         "step": {
             "user": {
-                "title": "Connect Rose Platform",
-                "description": "Enter the LAN address reachable from Home Assistant.",
-                "data": {
-                    "platform_url": "Platform URL"
-                }
+                "title": "Connect a Rose ESP32",
+                "description": "Enter the hostname or IP address reachable from Home Assistant.",
+                "data": {"host": "Hostname or IP address", "port": "TCP port", "token": "Device access token"}
             },
             "reconfigure": {
+                "title": "Reconfigure Rose ESP32",
+                "data": {"host": "Hostname or IP address", "port": "TCP port", "token": "Device access token"}
+            },
+            "uart_select": {
+                "title": "Select UART ports",
+                "description": "Select any number of ports. Leave empty if you do not use serial devices.",
+                "data": {"uarts": "UART ports"}
+            },
+            "uart_bind": {
+                "title": "Configure UART",
+                "description": "Configure UART {uart}.",
+                "data": {"tx_gpio": "TX GPIO", "rx_gpio": "RX GPIO", "baudrate": "Baud rate", "data_bits": "Data bits", "parity": "Parity", "stop_bits": "Stop bits"}
+            },
+            "legacy_reconfigure": {
                 "title": "Reconfigure Rose Platform",
                 "data": {
                     "platform_url": "Platform URL"
@@ -16,14 +28,35 @@
             }
         },
         "error": {
-            "cannot_connect": "Unable to connect to Rose Platform."
+            "cannot_connect": "Unable to connect. Check the address, token, and that no other controller is connected.",
+            "invalid_host": "Enter a hostname or IPv4 address without a scheme or port.",
+            "invalid_token": "Enter 1–64 printable ASCII characters without spaces.",
+            "uart_in_use": "A UART light still uses one of the ports being removed.",
+            "invalid_pin": "Select valid UART pins.",
+            "pin_conflict": "A selected pin is already assigned."
         },
         "abort": {
-            "already_configured": "This Rose Platform is already configured.",
-            "single_instance_allowed": "Only one Rose Platform can be configured."
+            "already_configured": "This ESP32 is already configured.",
+            "wrong_device": "The address belongs to a different ESP32.",
+            "apply_failed": "The ESP32 did not confirm the UART configuration. The Home Assistant entry was not changed.",
+            "reconfigure_successful": "Rose configuration updated."
         }
     },
     "config_subentries": {
+        "microphone": {
+            "title": "I2S microphone", "entry_type": "I2S microphone",
+            "initiate_flow": {"user": "Add microphone", "reconfigure": "Edit microphone"},
+            "step": {"user": {"data": {"rx_bclk": "BCLK GPIO", "rx_ws": "WS GPIO", "rx_data": "Microphone data GPIO"}}, "reconfigure": {"data": {"rx_bclk": "BCLK GPIO", "rx_ws": "WS GPIO", "rx_data": "Microphone data GPIO"}}},
+            "abort": {"cannot_connect": "ESP32 is unavailable.", "already_configured": "A microphone is already configured."},
+            "error": {"pin_conflict": "Choose distinct, unused GPIOs.", "invalid_pin": "Choose GPIOs that support this function.", "cannot_apply": "ESP32 rejected the audio configuration. Check existing pin assignments."}
+        },
+        "speaker": {
+            "title": "I2S speaker", "entry_type": "I2S speaker",
+            "initiate_flow": {"user": "Add speaker", "reconfigure": "Edit speaker"},
+            "step": {"user": {"data": {"tx_bclk": "BCLK GPIO", "tx_ws": "WS GPIO", "tx_data": "Speaker data GPIO"}}, "reconfigure": {"data": {"tx_bclk": "BCLK GPIO", "tx_ws": "WS GPIO", "tx_data": "Speaker data GPIO"}}},
+            "abort": {"cannot_connect": "ESP32 is unavailable.", "already_configured": "A speaker is already configured."},
+            "error": {"pin_conflict": "Choose distinct, unused GPIOs.", "invalid_pin": "Choose GPIOs that support this function.", "cannot_apply": "ESP32 rejected the audio configuration. Check existing pin assignments."}
+        },
         "climate": {
             "title": "Air conditioner",
             "entry_type": "Air conditioner",
@@ -64,7 +97,8 @@
             },
             "error": {
                 "invalid_key": "The device key must contain only lowercase letters, numbers, and underscores.",
-                "key_already_in_use": "This stable device key is already in use."
+                "key_already_in_use": "This stable device key is already in use.",
+                "pin_conflict": "This GPIO is already assigned."
             },
             "abort": {
                 "reconfigure_successful": "Air conditioner updated successfully."
@@ -104,6 +138,7 @@
                 "key_already_in_use": "This stable device key is already in use."
             },
             "abort": {
+                "no_uart": "Configure a UART port in the ESP32 entry first.",
                 "reconfigure_successful": "UART light updated successfully."
             }
         },
@@ -117,21 +152,21 @@
             "step": {
                 "user": {
                     "title": "Manually sync BLE devices",
-                    "description": "Fetch known BLE devices from Rose Platform. Already added devices are read-only here and can only be removed from their entity page.\n\nAlready added: {selected_devices}",
+                    "description": "Select BLE devices to track. For legacy Platform entries, this form only adds devices.\n\nCurrently tracked: {selected_devices}",
                     "data": {
                         "ble_devices": "Devices to add"
                     }
                 },
                 "reconfigure": {
                     "title": "Manually sync BLE devices",
-                    "description": "Fetch known BLE devices from Rose Platform. Already added devices are read-only here and can only be removed from their entity page.\n\nAlready added: {selected_devices}",
+                    "description": "Select BLE devices to track. For legacy Platform entries, this form only adds devices.\n\nCurrently tracked: {selected_devices}",
                     "data": {
                         "ble_devices": "Devices to add"
                     }
                 }
             },
             "error": {
-                "cannot_connect": "Unable to fetch BLE devices from Rose Platform."
+                "cannot_connect": "Unable to fetch BLE devices."
             },
             "abort": {
                 "already_configured": "BLE device synchronization is already configured.",
@@ -164,7 +199,8 @@
                 }
             },
             "error": {
-                "key_already_in_use": "This sensor model and GPIO port are already configured."
+                "key_already_in_use": "This sensor model and GPIO port are already configured.",
+                "pin_conflict": "This GPIO is already assigned."
             },
             "abort": {
                 "reconfigure_successful": "Temperature and humidity sensor updated successfully."
@@ -172,7 +208,12 @@
         }
     },
     "entity": {
+        "binary_sensor": {"microphone_active": {"name": "Microphone active"}},
+        "button": {"speaker_test": {"name": "Test speaker"}},
+        "switch": {"ble_pairing": {"name": "BLE pairing"}, "audio_enabled": {"name": "Audio"}},
         "sensor": {
+            "ble_pairing_pin": {"name": "BLE pairing PIN"},
+            "ble_rssi": {"name": "BLE signal strength"},
             "temperature": {
                 "name": "Temperature"
             },

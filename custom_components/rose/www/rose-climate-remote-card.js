@@ -155,7 +155,7 @@ class RoseClimateRemoteCard extends HTMLElement {
     try {
       this._registry = await this._hass.callWS({ type: "config/entity_registry/list" });
       const main = this._registry.find((entry) => entry.entity_id === this._config.entity);
-      const prefix = main?.unique_id?.startsWith("rose_climate_")
+      const prefix = main?.unique_id && /^(?:[0-9a-f]{12}_)?rose_climate_/.test(main.unique_id)
         ? main.unique_id
         : null;
       if (prefix) {

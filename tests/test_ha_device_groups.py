@@ -7,17 +7,9 @@ import types
 
 def load_device_groups(monkeypatch):
     rose_package = types.ModuleType("custom_components.rose")
-    rose_package.__path__ = []
-    const = types.ModuleType("custom_components.rose.const")
-    const.CONF_BLE_DEVICES = "ble_devices"
-    const.CONF_KEY = "key"
-    const.DOMAIN = "rose"
-    const.SUBENTRY_TYPE_BLE = "ble"
-    const.SUBENTRY_TYPE_CLIMATE = "climate"
-    const.SUBENTRY_TYPE_LIGHT = "light"
-    const.climate_protocol_name = lambda config: config.get("protocol", "tcl")
+    rose_package.__path__ = [str(Path(__file__).parents[1] / "custom_components" / "rose")]
+    monkeypatch.delitem(sys.modules, "custom_components.rose.const", raising=False)
     monkeypatch.setitem(sys.modules, "custom_components.rose", rose_package)
-    monkeypatch.setitem(sys.modules, "custom_components.rose.const", const)
 
     module_path = Path(__file__).parents[1] / "custom_components" / "rose" / "device_groups.py"
     spec = importlib.util.spec_from_file_location("custom_components.rose.device_groups", module_path)
@@ -95,3 +87,13 @@ def test_registry_specs_do_not_require_device_entry_subentry_attribute(monkeypat
     assert "config_subentry_id" not in registry.calls[0]
     assert registry.calls[1]["config_subentry_id"] == "light-sub"
     assert registry.calls[1]["via_device"] == ("rose", "platform")
+
+
+def test_direct_boards_do_not_merge_same_ble_peer(monkeypatch):
+    module = load_device_groups(monkeypatch)
+    entries = [types.SimpleNamespace(data={"host": "rose.local"}, unique_id=mac, subentries={
+        "ble": types.SimpleNamespace(subentry_type="ble", data={"ble_devices": ["aa:bb:cc:dd:ee:ff"]}),
+    }) for mac in ("001122334455", "001122334466")]
+    first, second = [module.device_group_specs(entry, {})[0] for entry in entries]
+    assert first["identifier"] != second["identifier"]
+    assert "connection" not in first and "connection" not in second

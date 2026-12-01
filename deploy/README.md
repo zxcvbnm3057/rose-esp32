@@ -1,62 +1,32 @@
-# Rose Platform 与 Home Assistant 部署
+# Rose Console 与 Home Assistant 部署
 
 ## 网络边界
 
-PVE 主编排中的 `esp32-platform` 同时加入两个 Docker 网络，但不使用宿主机 `ports:`：
+HA 的 Rose 直连条目不依赖 Console。独立 Console 则由内置 Platform 后端连接 ESP32，浏览器与后端使用同一个本机地址。同一台 ESP32 同时只允许一个控制端；切换前先停用原控制端，避免自动重连争用。只允许可信局域网访问设备端口，不要转发到公网：直连令牌和协议没有传输加密。
 
-- `192.168.137.80`（`standard_network`/macvlan）
-  - `8000/tcp`：只允许 HA Server `192.168.137.200` 访问 API 与 app WebSocket
-  - `8080/tcp`：只允许 `ROSE_DEVICE_ALLOWLIST` 中的 ESP32 地址访问
-- `172.18.0.80`（`db_network`）
-  - Console 和 Console API 只允许 bastion `172.18.0.254` 访问
-
-HA 自身的登录或反向代理认证不需要配置到 Rose。HA 集成从 HA Server 主动访问 `http://192.168.137.80:8000`。
-
-部署前应将 `ROSE_DEVICE_ALLOWLIST` 从示例的 `192.168.137.0/24` 收紧到 ESP32 的静态地址，例如 `192.168.137.51/32`。
-
-ESP32 固件通过未提交的 `include/config.h` 获取目标地址。复制 `include/config.TEMPLATE.h` 后保留你的 Wi-Fi 配置，并设置：
+复制 `include/config.TEMPLATE.h` 为 `include/config.h`，保留你的 Wi-Fi 配置，并为每台板设置不同的名字和令牌：
 
 ```c
-#define SERVER_IP_STR "192.168.137.80"
-#define SERVER_PORT_NUM 8080
+#define DEVICE_HOSTNAME "rose-livingroom"
+#define ROSE_LISTEN_PORT 8080
+#define ROSE_ACCESS_TOKEN "<为本设备生成的随机令牌>"
 ```
 
-然后重新构建并烧录固件。`include/config.h` 包含 Wi-Fi 密码，已被 `.gitignore` 排除，不要提交。
+令牌必须是 1–64 个不含空格的可打印 ASCII 字符，请替换整个占位符。重新构建并烧录后，ESP32 通过 mDNS 发布 `rose-livingroom.local`，不发布 `_rose._tcp.local.` 服务。它也会向 DHCP 服务器申报 `rose-livingroom`；要使用 `rose-livingroom.lan`，路由器需启用 DHCP 租约到本地 DNS 的注册，或添加 DHCP 保留和本地 DNS 记录。拿不到这两种名字时直接填 IPv4。不要提交 `include/config.h`。
 
-## 部署 ESP32 Platform
+## 启动独立 Console（Windows）
 
-唯一部署编排是 PVE 工作区中的 `docker-compose.yml`。在 PVE Docker 主机对应目录执行：
+需要 Node.js/npm 和安装了后端依赖的 Python。脚本优先使用仓库内的 `.conda`，否则使用 Conda 的 `homeassistant` 环境；未安装 Conda 时使用 PATH 上的 Python。首次安装依赖时，在对应 Python 环境运行 `python -m pip install -r requirements.txt`。
 
-```bash
-docker compose config --quiet
-docker compose up -d --build esp32-platform
+在仓库根目录执行：
+
+```powershell
+.\start-console.ps1 -DeviceHost esp32-livingroom.local
 ```
 
-不要在 Rose 仓库中维护第二份 compose。`/mnt/nfs/esp32-platform:/data` 保存 platform 自己的 SQLite 数据，但它不属于 Home Assistant 备份；如需备份，由 PVE/NFS 层独立处理。ESP32 的 NVS 配对与芯片配置同样不进入 Home Assistant 备份。
+脚本会在缺少前端依赖时安装依赖、构建页面，再启动本地后端。令牌未通过 `ROSE_DEVICE_TOKEN` 提供时会提示掩码输入。设备端口默认 `8080`，可用 `-DevicePort` 修改；只看页面可加 `-Offline`。浏览器打开 [Rose Console](http://127.0.0.1:8000/console/)，按 Ctrl+C 停止服务。不需要 Docker 或另开 Vite。
 
-验证 HA 可访问的 API：
-
-```bash
-curl http://192.168.137.80:8000/api/v1/device/status
-```
-
-从其他 LAN 主机访问应返回 `403`。
-
-## 通过 Bastion 访问 Console
-
-在客户端建立 SSH 本地转发；`2278` 是现有 bastion 的宿主机 SSH 端口：
-
-```bash
-ssh -N -L 8000:rose-platform:8000 -p 2278 developer@<PVE_HOST>
-```
-
-浏览器打开：
-
-```text
-http://127.0.0.1:8000/console/
-```
-
-不要为 Console 添加 SWAG 路由或公开端口。
+SQLite 默认仍使用 `platform/rose_iot.db`。如需使用原部署数据库，先备份并将其复制到本机，再通过 `ROSE_DATABASE_URL` 指向副本。
 
 ## 安装 Home Assistant 集成
 
@@ -85,21 +55,27 @@ HA OS 可通过 Samba share、Studio Code Server 或 SSH add-on 写入 `/config`
 
 1. Settings -> Devices & services -> Add integration。
 2. 搜索 `Rose`。
-3. 填写 HA 可访问的 Platform 地址，默认 `http://192.168.137.80:8000`。
+3. 填写 ESP32 的 `.local`、`.lan` 或 IPv4、端口和访问令牌，再选择零个或多个 UART，分别填写引脚与串口参数。重新配置时仍可编辑端口；被 UART 灯引用的端口不可删除。
 4. 打开 Rose 集成条目，通过“添加条目”选择“空调”或“UART 灯”。
 5. 添加空调时先选择稳定标识、显示名称和厂商协议，再填写该协议的红外参数。
 6. 每个空调和 UART 灯都是独立 Config Subentry，可在 Rose 集成条目中直接编辑或删除。
+
+ESP32-C6 固件日志走 UART0（115200、8N1）。PlatformIO 的刷写和监视端口设为 `COM4`，应连接板上的 USB-to-UART 接口；如果 Windows 分配了其他端口，请先核对设备管理器。UART0 保留给调试，外设使用 UART1；不要复用 UART0 的 GPIO16/GPIO17。
 
 Rose 最低要求 Home Assistant 2025.3。设备配置已从旧 `entry.options` 模型直接切换为 Config Subentry，不迁移旧数据；升级后旧版中添加的空调和 UART 灯不会继续加载，需要在 Rose 集成条目中重新添加。
 
 设备的稳定标识只在新增时填写，创建后不能修改；名称、厂商协议、GPIO、首次使用默认温度、重复参数和 UART 指令都可以通过对应 Subentry 的编辑入口修改。稳定标识保持不变，从而保持实体 ID、历史和恢复状态稳定。
 
-第一版实体：
+直连不会转换旧 Platform URL 条目。已有的 URL 条目仍可使用原 REST/WS，但不要让 Platform 与 HA 直连条目争用同一台板。
+
+主要实体：
 
 - `binary_sensor.rose_platform_esp32_connection`
 - `climate.bedroom_ac`（实体 ID 由 HA 名称规则生成）
 - 客厅灯与卧室灯 `light` 实体
-- platform 上报的每个已知 BLE MAC 对应一个 `device_tracker`
+- 每台直连板有 BLE 配对开关和只读 PIN 传感器；每个已选择跟踪的 BLE 设备有 RSSI、在家二元传感器和 `device_tracker`
+
+配对 PIN 会作为 HA 实体状态公开给有权查看实体的用户。若使用 Recorder，在 `recorder.exclude.entities` 中加入各板的 PIN 传感器实际实体 ID，避免保存历史；关闭配对、到期或断线会清空当前 PIN。
 
 空调和 UART 灯都是单向控制，HA 显示的是最后一次成功发送的乐观状态。
 
@@ -133,7 +109,7 @@ Rose 自带专用 Lovelace 空调遥控器卡，按实体遥控器样式固定�
 
 Home Assistant 自身保存并随 HA 备份的内容：
 
-- Rose Platform URL
+- ESP32 连接设置、UART 配置和 BLE 跟踪名单（旧条目仍保存 Platform URL）
 - UI 中添加的空调和 UART 灯配置
 - HA 设备/实体注册表
 - 空调完整乐观状态：开关、最后模式、目标温度、风速、扫风、省电、健康、强力、面板灯、定时和辅热
@@ -141,15 +117,14 @@ Home Assistant 自身保存并随 HA 备份的内容：
 
 不进入 Home Assistant 备份的内容：
 
-- `esp32-platform` 的 `/mnt/nfs/esp32-platform:/data` 数据
-- platform SQLite、BLE 显示名称、Pin/UART 配置
+- 独立 Console 的 SQLite 数据（BLE 显示名称、Pin/UART 配置等）
 - ESP32 NVS 中的 BLE bond、芯片配置和固件配置
 
 这些数据由 PVE/NFS 与 ESP32 自己管理；Rose HA 集成不会复制或备份它们。
 
 ## BLE 在场与用户绑定
 
-BLE 配对和已知设备记忆由 ESP32 负责，名称由 platform/console 管理。HA 配置不填写 MAC；集成会从 platform 的设备名称、范围快照和 WebSocket 事件动态发现全部已知设备。
+BLE 配对由 ESP32 负责。直连时开启板上的配对开关，读取 PIN 传感器，完成配对后在 BLE 子条目选择已看到的设备。旧 URL 条目仍使用 Platform 的名称和范围数据。
 
 每个设备在 HA 中表现为 `device_tracker`：
 

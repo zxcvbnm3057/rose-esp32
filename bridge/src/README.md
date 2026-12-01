@@ -13,8 +13,7 @@ The IoT Agent Bridge provides:
 ## Installation
 
 ```bash
-# Use provided conda environment
-export PATH=/path/to/.conda/bin:$PATH
+conda activate homeassistant
 python -m pip install -e bridge/
 ```
 

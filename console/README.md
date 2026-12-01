@@ -29,13 +29,12 @@ console/
 
 ## 快速开始
 
-```bash
-cd console
-npm install
-npx vite --host
+```powershell
+# Run from the repository root.
+.\start-console.ps1 -DeviceHost esp32-livingroom.local
 ```
 
-打开 `http://localhost:5173`，后端需运行在 `localhost:8000`。
+打开 `http://127.0.0.1:8000/console/`。脚本会构建前端并启动提供静态页面、REST 和 WebSocket 的本地后端，不需要 Docker 或独立的 Vite 服务。
 
 ## 与 Platform 的连接方式
 

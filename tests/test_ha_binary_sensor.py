@@ -25,16 +25,13 @@ def load_binary_sensor_module(monkeypatch):
     binary_sensor = types.ModuleType("homeassistant.components.binary_sensor")
     helpers = types.ModuleType("homeassistant.helpers")
     update_coordinator = types.ModuleType("homeassistant.helpers.update_coordinator")
-    binary_sensor.BinarySensorDeviceClass = types.SimpleNamespace(CONNECTIVITY="connectivity")
+    binary_sensor.BinarySensorDeviceClass = types.SimpleNamespace(CONNECTIVITY="connectivity", PRESENCE="presence")
     binary_sensor.BinarySensorEntity = FakeBinarySensorEntity
     update_coordinator.CoordinatorEntity = FakeCoordinatorEntity
 
     rose_package = types.ModuleType("custom_components.rose")
-    rose_package.__path__ = []
-    const = types.ModuleType("custom_components.rose.const")
-    const.CONF_BLE_DEVICES = "ble_devices"
-    const.DOMAIN = "rose"
-    const.SUBENTRY_TYPE_BLE = "ble"
+    rose_package.__path__ = [str(Path(__file__).parents[1] / "custom_components" / "rose")]
+    monkeypatch.delitem(sys.modules, "custom_components.rose.const", raising=False)
 
     modules = {
         "homeassistant": homeassistant,
@@ -43,7 +40,6 @@ def load_binary_sensor_module(monkeypatch):
         "homeassistant.helpers": helpers,
         "homeassistant.helpers.update_coordinator": update_coordinator,
         "custom_components.rose": rose_package,
-        "custom_components.rose.const": const,
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)

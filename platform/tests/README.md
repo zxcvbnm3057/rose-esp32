@@ -2,16 +2,16 @@
 
 ## 快速开始
 
-```bash
+```powershell
 cd platform
+conda activate homeassistant
 
 # Mock 模式（无需 ESP32，使用内存 ASGI 客户端）
-..\.conda\python.exe -m pytest tests/ -v
+python -m pytest tests/ -v
 
-# 真实设备模式（需先启动 platform + ESP32 已连接）
-..\.conda\python.exe -m uvicorn src.main:app --host 0.0.0.0 --port 8000 &
-$env:USE_REAL_DEVICE=1
-..\.conda\python.exe -m pytest tests/ -v
+# 真实设备模式（需先在另一终端启动 platform，并连接 ESP32）
+$env:USE_REAL_DEVICE = '1'
+python -m pytest tests/ -v
 ```
 
 ## 测试模式

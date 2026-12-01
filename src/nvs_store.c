@@ -373,6 +373,13 @@ static int _nvs_restore_uart(nvs_handle_t handle)
         uint8_t uart_id = cfgs[i].uart_id;
         if (uart_id >= NVS_UART_MAX)
             continue;
+#if CONFIG_ESP_CONSOLE_UART
+        if (uart_id == CONFIG_ESP_CONSOLE_UART_NUM)
+        {
+            ESP_LOGW(TAG, "Skipping saved UART%u binding: reserved for the console", uart_id);
+            continue;
+        }
+#endif
 
         xSemaphoreTake(resource_mutex, portMAX_DELAY);
         uart_table[uart_id].baudrate = cfgs[i].baudrate;

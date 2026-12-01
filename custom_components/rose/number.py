@@ -8,6 +8,8 @@ from .const import (
     SUBENTRY_TYPE_CLIMATE,
     climate_protocol_name,
     configured_subentries,
+    gateway_identifier,
+    scoped_id,
 )
 
 CLIMATE_CAPABILITIES = {"tcl": {"timer"}}
@@ -17,7 +19,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
     for subentry_id, key, config in configured_subentries(entry, SUBENTRY_TYPE_CLIMATE):
         async_add_entities(
-            [RoseClimateTimer(runtime, key, config)],
+            [RoseClimateTimer(runtime, key, config, entry)],
             config_subentry_id=subentry_id,
         )
 
@@ -32,10 +34,11 @@ class RoseClimateTimer(NumberEntity):
     _attr_native_unit_of_measurement = "min"
     _attr_mode = NumberMode.BOX
 
-    def __init__(self, runtime: dict, key: str, config: dict) -> None:
+    def __init__(self, runtime: dict, key: str, config: dict, entry=None) -> None:
+        self._entry = entry
         self._runtime = runtime
         self._key = key
-        self._attr_unique_id = f"rose_climate_{key}_timer"
+        self._attr_unique_id = scoped_id(entry, f"rose_climate_{key}_timer")
         self._device_name = config.get("name", key.replace("_", " ").title())
         self._model = climate_protocol_name(config)
         protocol = config.get("protocol", "tcl")
@@ -57,11 +60,11 @@ class RoseClimateTimer(NumberEntity):
     @property
     def device_info(self):
         return {
-            "identifiers": {(DOMAIN, f"climate_{self._key}")},
+            "identifiers": {(DOMAIN, scoped_id(self._entry, f"climate_{self._key}"))},
             "name": self._device_name,
             "manufacturer": "Rose",
             "model": self._model,
-            "via_device": (DOMAIN, "platform"),
+            "via_device": gateway_identifier(self._entry),
         }
 
     async def async_added_to_hass(self) -> None:

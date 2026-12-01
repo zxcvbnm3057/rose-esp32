@@ -8,7 +8,8 @@
   "documentation": "https://github.com/zxcvbnm3057/rose-esp32#readme",
   "dependencies": [
     "frontend",
-    "http"
+    "http",
+    "assist_satellite"
   ],
   "issue_tracker": "https://github.com/zxcvbnm3057/rose-esp32/issues",
   "iot_class": "local_polling",

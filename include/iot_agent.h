@@ -43,6 +43,13 @@
 #define CMD_BLE_START_SCAN 0x53
 #define CMD_BLE_STOP_SCAN 0x54
 #define CMD_BLE_DELETE_BOND 0x55
+#define CMD_AUDIO_CONFIG 0x70       // RX BCLK/WS/DATA, TX BCLK/WS/DATA; 0xFF triple absent, empty clears
+#define CMD_AUDIO_ENABLE 0x71       // One byte (0 or 1)
+#define CMD_AUDIO_TEST_TONE 0x72    // Empty payload
+#define CMD_VOICE_STOP_CAPTURE 0x73
+#define CMD_VOICE_PLAY_DATA 0x74
+#define CMD_VOICE_FINISH_PLAYBACK 0x75
+#define CMD_VOICE_CANCEL 0x76
 #define CMD_HEARTBEAT 0xFE
 #define CMD_PING 0xFF
 
@@ -64,6 +71,9 @@
 #define EVENT_BLE_IN_RANGE_LIST 0x64
 #define EVENT_BLE_RSSI 0x65
 #define EVENT_BLE_STATUS 0x67 // BLE state for sync
+#define EVENT_VOICE_WAKE 0x73
+#define EVENT_VOICE_CAPTURE_DATA 0x74
+#define EVENT_VOICE_CAPTURE_END 0x75
 #define EVENT_ERROR 0xFE
 #define EVENT_HEARTBEAT 0xFD
 
@@ -102,6 +112,13 @@ typedef struct
     uint16_t crc;
     uint8_t payload[0];
 } msg_frame_t;
+
+typedef struct
+{
+    msg_frame_t *frame;
+    uint32_t connection_id; // Zero for legacy, unscoped outbound events.
+    uint32_t voice_id;      // Nonzero for capture events invalidated by cancel/disable.
+} queued_frame_t;
 
 typedef struct
 {
@@ -469,11 +486,10 @@ extern QueueHandle_t send_queue;
 extern SemaphoreHandle_t resource_mutex;
 extern int client_sock;
 extern uint16_t cmd_counter;
-extern const char *SERVER_IP;
-extern uint16_t SERVER_PORT;
+extern const uint16_t rose_listen_port;
 extern int connection_state; // 0=disconnected, 1=connected
 extern uint32_t last_heartbeat_time;
-extern uint32_t reconnect_interval;
+extern SemaphoreHandle_t socket_mutex;
 extern uint8_t ble_pairing_enabled;
 extern uint32_t ble_pairing_timeout_s;
 extern uint8_t ble_pairing_pin[6];
@@ -482,12 +498,15 @@ extern uint32_t ble_rssi_interval_s;
 
 // Function prototypes
 void wifi_init_sta(void);
-void tcp_client_task(void *pvParameters);
+void tcp_server_task(void *pvParameters);
 void heartbeat_task(void *pvParameters);
 void command_dispatcher_task(void *pvParameters);
 void send_task(void *pvParameters);
-void handle_command(msg_frame_t *frame);
+void handle_command(msg_frame_t *frame, uint32_t connection_id);
 void send_event(uint8_t opcode, void *payload, size_t payload_size);
+uint32_t tcp_connection_id(void);
+bool send_scoped_event(uint32_t connection_id, uint32_t voice_id, uint8_t opcode,
+                       const void *payload, size_t payload_size);
 uint16_t calculate_crc(uint8_t *data, size_t len);
 void gpio_isr_handler(void *arg);
 void uart_rx_task(void *pvParameters);
@@ -496,6 +515,9 @@ void gpio_signal_rx_task(void *pvParameters);
 void gpio_signal_init(void);
 QueueHandle_t get_signal_tx_queue(void);
 QueueHandle_t get_signal_rx_queue(void);
+bool gpio_signal_uses_gpio(uint8_t gpio);
+void gpio_signal_hold_gpio(uint8_t gpio);
+void gpio_signal_release_gpio(uint8_t gpio);
 void init_resource_tables(void);
 void init_sync_state(void);
 

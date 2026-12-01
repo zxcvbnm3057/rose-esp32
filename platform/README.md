@@ -1,6 +1,6 @@
 # Rose-ESP32 Platform
 
-Python FastAPI 平台层，作为公共底层连接 ESP32 IoT Agent、上层业务后端（根目录 `app/`）与操作界面（`console/`）。
+Rose Console 的 Python FastAPI 后端，提供网页、REST 和 WebSocket，并主动连接 ESP32。
 
 ## 架构
 
@@ -22,18 +22,7 @@ platform/
 
 ## 快速开始
 
-```bash
-cd platform
-
-# 安装依赖 (conda)
-..\.conda\python.exe -m pip install -r ..\requirements.txt
-
-# 启动 (Mock 模式，无需 ESP32)
-..\.conda\python.exe -m uvicorn src.main:app --host 0.0.0.0 --port 8000
-
-# 启动 (真实设备模式 — ESP32 需已连接)
-# 同上，ESP32 TCP 连上 :8080 后自动同步
-```
+在仓库根目录运行 `.\start-console.ps1`，按提示输入 ESP32 地址和令牌。可加 `-Offline` 在没有设备时查看页面。依赖和启动步骤见[部署说明](../deploy/README.md)。
 
 ## API
 
@@ -88,19 +77,21 @@ cd platform
 
 ## 测试
 
-```bash
+```powershell
+conda activate homeassistant
+
 # Mock 模式
-..\.conda\python.exe -m pytest tests/ -v
+python -m pytest tests/ -v
 
 # 真实设备
-$env:USE_REAL_DEVICE=1
-..\.conda\python.exe -m pytest tests/ -v --ignore=tests/test_ws.py
+$env:USE_REAL_DEVICE = '1'
+python -m pytest tests/ -v --ignore=tests/test_ws.py
 ```
 
 ## 事件流
 
 ```
-ESP32 ──TCP──→ bridge_service ──event──→ WS Manager ──→ console (role=console)
+ESP32 ←──TCP── bridge_service ──event──→ WS Manager ──→ console (role=console)
                                        │
                                        ├──→ app backends (role=app, multi-client)
                                        └──→ API/state cache

@@ -117,8 +117,8 @@ class UartRxListener:
 class IoTAgentClient:
     """High-level client for IoT Agent communication."""
 
-    def __init__(self, host: str = '0.0.0.0', port: int = 8080) -> None:
-        self.server = IoTAgentServer(host, port)
+    def __init__(self, host: str = '0.0.0.0', port: int = 8080, *, transport=None) -> None:
+        self.server = transport if transport is not None else IoTAgentServer(host, port)
         self.commands = CommandDispatcher(self.server)
         self.events = EventHandler()
         self._uart_listeners: Dict[int, UartRxListener] = {}

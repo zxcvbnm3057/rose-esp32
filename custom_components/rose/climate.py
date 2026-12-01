@@ -14,6 +14,8 @@ from .const import (
     SUBENTRY_TYPE_CLIMATE,
     climate_protocol_name,
     configured_subentries,
+    gateway_identifier,
+    scoped_id,
 )
 from .protocols.tcl import TclFanMode, TclHvacMode, TclPowerState, TclState, encode_tcl_ir_signal
 
@@ -32,7 +34,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     for subentry_id, key, config in configured_subentries(entry, SUBENTRY_TYPE_CLIMATE):
         if config.get("protocol", "tcl") != "tcl":
             continue
-        entity = RoseTclClimate(runtime["client"], key, config)
+        entity = RoseTclClimate(runtime["client"], key, config, entry)
         entities[key] = entity
         async_add_entities([entity], config_subentry_id=subentry_id)
     runtime["climate_entities"] = entities
@@ -56,12 +58,13 @@ class RoseTclClimate(ClimateEntity, RestoreEntity):
         | ClimateEntityFeature.TURN_OFF
     )
 
-    def __init__(self, client, key: str, config: dict) -> None:
+    def __init__(self, client, key: str, config: dict, entry=None) -> None:
+        self._entry = entry
         self._client = client
         self.config_key = key
         self._config = config
         self._attr_name = config.get("name", key.replace("_", " ").title())
-        self._attr_unique_id = f"rose_climate_{key}"
+        self._attr_unique_id = scoped_id(entry, f"rose_climate_{key}")
         self._attr_hvac_mode = HVACMode.OFF
         self._last_active_mode = HVACMode.COOL
         self._attr_target_temperature = float(config.get("temperature", 26))
@@ -80,11 +83,11 @@ class RoseTclClimate(ClimateEntity, RestoreEntity):
     @property
     def device_info(self):
         return {
-            "identifiers": {(DOMAIN, f"climate_{self.config_key}")},
+            "identifiers": {(DOMAIN, scoped_id(self._entry, f"climate_{self.config_key}"))},
             "name": self._attr_name,
             "manufacturer": "Rose",
             "model": climate_protocol_name(self._config),
-            "via_device": (DOMAIN, "platform"),
+            "via_device": gateway_identifier(self._entry),
         }
 
     @property

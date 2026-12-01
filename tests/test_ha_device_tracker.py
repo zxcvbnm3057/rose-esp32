@@ -44,11 +44,8 @@ def load_device_tracker_module(monkeypatch):
     entity_registry.EVENT_ENTITY_REGISTRY_UPDATED = "entity_registry_updated"
 
     rose_package = types.ModuleType("custom_components.rose")
-    rose_package.__path__ = []
-    const = types.ModuleType("custom_components.rose.const")
-    const.DOMAIN = "rose"
-    const.CONF_BLE_DEVICES = "ble_devices"
-    const.SUBENTRY_TYPE_BLE = "ble"
+    rose_package.__path__ = [str(Path(__file__).parents[1] / "custom_components" / "rose")]
+    monkeypatch.delitem(sys.modules, "custom_components.rose.const", raising=False)
 
     modules = {
         "homeassistant": homeassistant,
@@ -58,7 +55,6 @@ def load_device_tracker_module(monkeypatch):
         "homeassistant.helpers.entity_registry": entity_registry,
         "homeassistant.helpers.update_coordinator": update_coordinator,
         "custom_components.rose": rose_package,
-        "custom_components.rose.const": const,
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)

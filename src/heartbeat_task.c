@@ -31,21 +31,6 @@ void heartbeat_task(void *pvParameters)
             ESP_LOGD(TAG, "Heartbeat sent");
         }
 
-        // Check for heartbeat timeout (30s)
-        if (connection_state == 1 && last_heartbeat_time > 0)
-        {
-            if ((current_time - last_heartbeat_time) > 30000)
-            {
-                ESP_LOGW(TAG, "Heartbeat timeout, forcing reconnect");
-                connection_state = 0;
-                if (client_sock >= 0)
-                {
-                    close(client_sock);
-                    client_sock = -1;
-                }
-            }
-        }
-
         vTaskDelay(pdMS_TO_TICKS(1000)); // Check every second
     }
 }

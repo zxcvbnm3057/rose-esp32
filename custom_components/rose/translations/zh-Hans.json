@@ -2,13 +2,27 @@
     "config": {
         "step": {
             "user": {
-                "title": "连接 Rose Platform",
+                "title": "连接 Rose ESP32",
                 "description": "请输入 Home Assistant 可直接访问的局域网地址。",
                 "data": {
-                    "platform_url": "Platform 地址"
+                    "host": "主机名或 IP 地址", "port": "TCP 端口", "token": "设备访问令牌"
                 }
             },
             "reconfigure": {
+                "title": "重新配置 Rose ESP32",
+                "data": {"host": "主机名或 IP 地址", "port": "TCP 端口", "token": "设备访问令牌"}
+            },
+            "uart_select": {
+                "title": "选择 UART 端口",
+                "description": "可选择多个端口；不使用串口时留空。",
+                "data": {"uarts": "UART 端口"}
+            },
+            "uart_bind": {
+                "title": "配置 UART",
+                "description": "配置 UART {uart}。",
+                "data": {"tx_gpio": "TX 引脚", "rx_gpio": "RX 引脚", "baudrate": "波特率", "data_bits": "数据位", "parity": "校验", "stop_bits": "停止位"}
+            },
+            "legacy_reconfigure": {
                 "title": "重新配置 Rose Platform",
                 "data": {
                     "platform_url": "Platform 地址"
@@ -16,14 +30,35 @@
             }
         },
         "error": {
-            "cannot_connect": "无法连接 Rose Platform。"
+            "cannot_connect": "无法连接。请检查地址、令牌，并确认没有其他控制端占用设备。",
+            "invalid_host": "请输入主机名或 IPv4 地址，不要包含协议或端口。",
+            "invalid_token": "请输入 1 到 64 个不含空格的可打印 ASCII 字符。",
+            "uart_in_use": "仍有 UART 灯使用要删除的端口。",
+            "invalid_pin": "请选择有效的 UART 引脚。",
+            "pin_conflict": "所选引脚已被占用。"
         },
         "abort": {
-            "already_configured": "该 Rose Platform 已经配置。",
-            "single_instance_allowed": "只能配置一个 Rose Platform。"
+            "already_configured": "这台 ESP32 已配置。",
+            "wrong_device": "该地址属于另一台 ESP32。",
+            "apply_failed": "ESP32 未确认 UART 配置，HA 条目未更改。",
+            "reconfigure_successful": "Rose 配置已更新。"
         }
     },
     "config_subentries": {
+        "microphone": {
+            "title": "I2S 麦克风", "entry_type": "I2S 麦克风",
+            "initiate_flow": {"user": "添加麦克风", "reconfigure": "编辑麦克风"},
+            "step": {"user": {"data": {"rx_bclk": "BCLK 引脚", "rx_ws": "WS 引脚", "rx_data": "麦克风数据引脚"}}, "reconfigure": {"data": {"rx_bclk": "BCLK 引脚", "rx_ws": "WS 引脚", "rx_data": "麦克风数据引脚"}}},
+            "abort": {"cannot_connect": "ESP32 不可用。", "already_configured": "已配置麦克风。"},
+            "error": {"pin_conflict": "请选择不同且未占用的引脚。", "invalid_pin": "请选择支持该功能的引脚。", "cannot_apply": "ESP32 拒绝了音频配置，请检查已有引脚绑定。"}
+        },
+        "speaker": {
+            "title": "I2S 扬声器", "entry_type": "I2S 扬声器",
+            "initiate_flow": {"user": "添加扬声器", "reconfigure": "编辑扬声器"},
+            "step": {"user": {"data": {"tx_bclk": "BCLK 引脚", "tx_ws": "WS 引脚", "tx_data": "扬声器数据引脚"}}, "reconfigure": {"data": {"tx_bclk": "BCLK 引脚", "tx_ws": "WS 引脚", "tx_data": "扬声器数据引脚"}}},
+            "abort": {"cannot_connect": "ESP32 不可用。", "already_configured": "已配置扬声器。"},
+            "error": {"pin_conflict": "请选择不同且未占用的引脚。", "invalid_pin": "请选择支持该功能的引脚。", "cannot_apply": "ESP32 拒绝了音频配置，请检查已有引脚绑定。"}
+        },
         "climate": {
             "title": "空调",
             "entry_type": "空调",
@@ -64,7 +99,8 @@
             },
             "error": {
                 "invalid_key": "设备标识只能包含小写字母、数字和下划线。",
-                "key_already_in_use": "该稳定设备标识已被使用。"
+                "key_already_in_use": "该稳定设备标识已被使用。",
+                "pin_conflict": "此 GPIO 已被占用。"
             },
             "abort": {
                 "reconfigure_successful": "空调配置已更新。"
@@ -104,7 +140,8 @@
                 "key_already_in_use": "该稳定设备标识已被使用。"
             },
             "abort": {
-                "reconfigure_successful": "UART 灯配置已更新。"
+                "reconfigure_successful": "UART 灯配置已更新。",
+                "no_uart": "请先在 ESP32 条目中配置 UART 端口。"
             }
         },
         "ble": {
@@ -117,14 +154,14 @@
             "step": {
                 "user": {
                     "title": "手动同步 BLE 设备",
-                    "description": "从 Rose Platform 拉取已知 BLE 设备。已添加设备在此处为只读，只能从对应实体页面移除。\n\n已添加：{selected_devices}",
+                    "description": "选择要跟踪的 BLE 设备。旧 Platform 条目在此只能添加设备。\n\n当前跟踪：{selected_devices}",
                     "data": {
                         "ble_devices": "选择要添加的设备"
                     }
                 },
                 "reconfigure": {
                     "title": "手动同步 BLE 设备",
-                    "description": "从 Rose Platform 拉取已知 BLE 设备。已添加设备在此处为只读，只能从对应实体页面移除。\n\n已添加：{selected_devices}",
+                    "description": "选择要跟踪的 BLE 设备。旧 Platform 条目在此只能添加设备。\n\n当前跟踪：{selected_devices}",
                     "data": {
                         "ble_devices": "选择要添加的设备"
                     }
@@ -164,7 +201,8 @@
                 }
             },
             "error": {
-                "key_already_in_use": "该型号和 GPIO 端口的传感器已经配置。"
+                "key_already_in_use": "该型号和 GPIO 端口的传感器已经配置。",
+                "pin_conflict": "此 GPIO 已被占用。"
             },
             "abort": {
                 "reconfigure_successful": "温湿度传感器配置已更新。"
@@ -172,7 +210,12 @@
         }
     },
     "entity": {
+        "binary_sensor": {"microphone_active": {"name": "麦克风已启用"}},
+        "button": {"speaker_test": {"name": "测试扬声器"}},
+        "switch": {"ble_pairing": {"name": "BLE 配对"}, "audio_enabled": {"name": "音频"}},
         "sensor": {
+            "ble_pairing_pin": {"name": "BLE 配对 PIN"},
+            "ble_rssi": {"name": "BLE 信号强度"},
             "temperature": {
                 "name": "温度"
             },

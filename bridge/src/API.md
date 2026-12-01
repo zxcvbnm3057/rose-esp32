@@ -16,8 +16,7 @@ The Python bridge provides a complete implementation for communicating with ESP3
 ### Environment
 
 ```bash
-# Use the provided conda environment
-conda activate /path/to/.conda
+conda activate homeassistant
 
 # Required packages
 pip install python-dateutil

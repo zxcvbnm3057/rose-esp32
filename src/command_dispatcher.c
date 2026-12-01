@@ -1,5 +1,6 @@
 #include "iot_agent.h"
 #include "nvs_store.h"
+#include "wake_word.h"
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -381,19 +382,20 @@ static uart_stop_bits_t map_stop_bits(uint8_t stop_bits)
 // Command Dispatcher Task
 void command_dispatcher_task(void *pvParameters)
 {
-    msg_frame_t *frame;
+    queued_frame_t pending;
     while (1)
     {
-        if (xQueueReceive(cmd_queue, &frame, portMAX_DELAY) == pdTRUE)
+        if (xQueueReceive(cmd_queue, &pending, portMAX_DELAY) == pdTRUE)
         {
-            handle_command(frame);
-            free(frame);
+            if (pending.connection_id == tcp_connection_id())
+                handle_command(pending.frame, pending.connection_id);
+            free(pending.frame);
         }
     }
 }
 
 // Handle Command
-void handle_command(msg_frame_t *frame)
+void handle_command(msg_frame_t *frame, uint32_t connection_id)
 {
     uint8_t opcode = frame->payload[0];
     uint16_t cmd_id = frame->cmd_id;
@@ -402,7 +404,14 @@ void handle_command(msg_frame_t *frame)
     {
     case CMD_GPIO_CONFIG:
     {
+        if (frame->length != 1 + sizeof(cmd_gpio_config_t))
+            break;
         cmd_gpio_config_t *cmd = (cmd_gpio_config_t *)&frame->payload[1];
+        if (wake_word_uses_gpio(cmd->gpio))
+        {
+            send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_CONFLICT, 0}, sizeof(event_cmd_ack_t));
+            break;
+        }
         if (cmd->gpio >= 31)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_INVALID_ARG, 0}, sizeof(event_cmd_ack_t));
@@ -494,6 +503,11 @@ void handle_command(msg_frame_t *frame)
     case CMD_ADC_SAMPLE:
     {
         cmd_adc_sample_t *cmd = (cmd_adc_sample_t *)&frame->payload[1];
+        if (wake_word_uses_gpio(cmd->gpio))
+        {
+            send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_CONFLICT, 0}, sizeof(event_cmd_ack_t));
+            break;
+        }
         if (cmd->gpio >= 31)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_INVALID_ARG, 0}, sizeof(event_cmd_ack_t));
@@ -515,7 +529,7 @@ void handle_command(msg_frame_t *frame)
             break;
         }
         cmd_gpio_signal_tx_t *cmd = (cmd_gpio_signal_tx_t *)&frame->payload[1];
-        if (cmd->gpio >= 31 || gpio_table[cmd->gpio].mode != IOT_GPIO_MODE_SIGNAL)
+        if (cmd->gpio >= 31 || wake_word_uses_gpio(cmd->gpio) || gpio_table[cmd->gpio].mode != IOT_GPIO_MODE_SIGNAL)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_WRONG_MODE, 0}, sizeof(event_cmd_ack_t));
             break;
@@ -591,8 +605,10 @@ void handle_command(msg_frame_t *frame)
             .rx_channel = -1,
             .do_rx = 0};
 
+        gpio_signal_hold_gpio(cmd->gpio);
         if (xQueueSend(get_signal_tx_queue(), &tx_item, pdMS_TO_TICKS(100)) != pdTRUE)
         {
+            gpio_signal_release_gpio(cmd->gpio);
             ESP_LOGW(TAG, "Signal TX queue full");
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_EXHAUSTED, 0}, sizeof(event_cmd_ack_t));
             free(signal_data);
@@ -603,7 +619,7 @@ void handle_command(msg_frame_t *frame)
     case CMD_GPIO_SIGNAL_EXCHANGE:
     {
         cmd_gpio_signal_exchange_t *cmd = (cmd_gpio_signal_exchange_t *)&frame->payload[1];
-        if (cmd->gpio >= 31 || gpio_table[cmd->gpio].mode != IOT_GPIO_MODE_SIGNAL)
+        if (cmd->gpio >= 31 || wake_word_uses_gpio(cmd->gpio) || gpio_table[cmd->gpio].mode != IOT_GPIO_MODE_SIGNAL)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_WRONG_MODE, 0}, sizeof(event_cmd_ack_t));
             break;
@@ -640,8 +656,10 @@ void handle_command(msg_frame_t *frame)
             .rx_total_us = cmd->rx_total_us,
             .rx_max_edges = cmd->rx_max_edges};
 
+        gpio_signal_hold_gpio(cmd->gpio);
         if (xQueueSend(get_signal_tx_queue(), &tx_item, pdMS_TO_TICKS(100)) != pdTRUE)
         {
+            gpio_signal_release_gpio(cmd->gpio);
             ESP_LOGW(TAG, "Signal TX queue full");
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_EXHAUSTED, 0}, sizeof(event_cmd_ack_t));
             free(signal_data);
@@ -652,7 +670,7 @@ void handle_command(msg_frame_t *frame)
     case CMD_GPIO_SIGNAL_RX:
     {
         cmd_gpio_signal_rx_t *cmd = (cmd_gpio_signal_rx_t *)&frame->payload[1];
-        if (cmd->gpio >= 31 || gpio_table[cmd->gpio].mode != IOT_GPIO_MODE_SIGNAL)
+        if (cmd->gpio >= 31 || wake_word_uses_gpio(cmd->gpio) || gpio_table[cmd->gpio].mode != IOT_GPIO_MODE_SIGNAL)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_WRONG_MODE, 0}, sizeof(event_cmd_ack_t));
             break;
@@ -666,8 +684,10 @@ void handle_command(msg_frame_t *frame)
             .max_edges = cmd->max_edges,
             .rx_channel = -1};
 
+        gpio_signal_hold_gpio(cmd->gpio);
         if (xQueueSend(get_signal_rx_queue(), &rx_item, pdMS_TO_TICKS(100)) != pdTRUE)
         {
+            gpio_signal_release_gpio(cmd->gpio);
             ESP_LOGW(TAG, "Signal RX queue full");
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_EXHAUSTED, 0}, sizeof(event_cmd_ack_t));
         }
@@ -677,14 +697,30 @@ void handle_command(msg_frame_t *frame)
 
     case CMD_UART_CONFIG:
     {
+        if (frame->length != 1 + sizeof(cmd_uart_config_t))
+            break;
         cmd_uart_config_t *cmd = (cmd_uart_config_t *)&frame->payload[1];
+#if CONFIG_ESP_CONSOLE_UART
+        if (cmd->uart_id == CONFIG_ESP_CONSOLE_UART_NUM)
+        {
+            send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_CONFLICT, 0}, sizeof(event_cmd_ack_t));
+            break;
+        }
+#endif
+        if (wake_word_uses_gpio(cmd->tx_gpio) || wake_word_uses_gpio(cmd->rx_gpio))
+        {
+            send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_RESOURCE_CONFLICT, 0}, sizeof(event_cmd_ack_t));
+            break;
+        }
         if (cmd->uart_id >= IOT_UART_NUM_MAX)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_INVALID_ARG, 0}, sizeof(event_cmd_ack_t));
             break;
         }
 
-        if (cmd->data_bits < 5 || cmd->data_bits > 8)
+        if (cmd->data_bits < 5 || cmd->data_bits > 8 ||
+            !GPIO_IS_VALID_OUTPUT_GPIO(cmd->tx_gpio) || !GPIO_IS_VALID_GPIO(cmd->rx_gpio) ||
+            cmd->tx_gpio == cmd->rx_gpio)
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_INVALID_ARG, 0}, sizeof(event_cmd_ack_t));
             break;
@@ -771,7 +807,11 @@ void handle_command(msg_frame_t *frame)
 
     case CMD_UART_SEND:
     {
+        if (frame->length < 1 + sizeof(cmd_uart_send_t))
+            break;
         cmd_uart_send_t *cmd = (cmd_uart_send_t *)&frame->payload[1];
+        if (cmd->length != frame->length - 1 - sizeof(*cmd))
+            break;
         if (!uart_is_fully_bound(cmd->uart_id))
         {
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, IOT_ERR_NOT_BOUND, 0}, sizeof(event_cmd_ack_t));
@@ -841,7 +881,7 @@ void handle_command(msg_frame_t *frame)
         xSemaphoreTake(resource_mutex, portMAX_DELAY);
         if (cmd->resource_type == 0)
         { // GPIO
-            if (cmd->id < 31 && !gpio_table[cmd->id].in_use)
+            if (cmd->id < 31 && !gpio_table[cmd->id].in_use && !wake_word_uses_gpio(cmd->id))
             {
                 gpio_table[cmd->id].owner = cmd->owner_id;
                 gpio_table[cmd->id].in_use = 1;
@@ -901,6 +941,8 @@ void handle_command(msg_frame_t *frame)
             if (cmd->id < IOT_UART_NUM_MAX && uart_table[cmd->id].in_use)
             {
                 QueueHandle_t old_queue = uart_table[cmd->id].event_queue;
+                uint8_t tx = uart_table[cmd->id].tx_pin;
+                uint8_t rx = uart_table[cmd->id].rx_pin;
                 uart_table[cmd->id].in_use = 0;
                 uart_table[cmd->id].owner = 0;
                 // Optionally reset UART config
@@ -908,6 +950,10 @@ void handle_command(msg_frame_t *frame)
                 uart_table[cmd->id].rx_pin = 0xFF;
                 uart_table[cmd->id].baudrate = 0;
                 uart_table[cmd->id].event_queue = NULL;
+                if (tx < 31 && gpio_table[tx].owner == cmd->id)
+                    gpio_table[tx].in_use = 0;
+                if (rx < 31 && gpio_table[rx].owner == cmd->id)
+                    gpio_table[rx].in_use = 0;
                 xSemaphoreGive(resource_mutex);
 
                 if (old_queue != NULL)
@@ -915,6 +961,10 @@ void handle_command(msg_frame_t *frame)
                     uart_flush_input(cmd->id);
                 }
                 uart_driver_delete(cmd->id);
+                if (tx < 31)
+                    gpio_reset_pin(tx);
+                if (rx < 31)
+                    gpio_reset_pin(rx);
 
                 nvs_save_uart_all();
 
@@ -996,6 +1046,36 @@ void handle_command(msg_frame_t *frame)
             store_pending_thread_result(cmd->device_id, cmd->payload_len, cmd->correlation_id, cmd->payload);
             free(response);
         }
+        break;
+    }
+
+    case CMD_AUDIO_CONFIG:
+    case CMD_AUDIO_ENABLE:
+    case CMD_AUDIO_TEST_TONE:
+    {
+        uint8_t error = IOT_ERR_INVALID_ARG;
+        if (opcode == CMD_AUDIO_CONFIG)
+            error = wake_word_configure_audio(&frame->payload[1], frame->length - 1);
+        else if (opcode == CMD_AUDIO_ENABLE && frame->length == 2 && frame->payload[1] <= 1)
+            error = wake_word_enable_audio(frame->payload[1] == 1);
+        else if (opcode == CMD_AUDIO_TEST_TONE && frame->length == 1)
+            error = wake_word_play_test_tone();
+
+        if (error)
+            send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, error, 0}, sizeof(event_cmd_ack_t));
+        else
+            send_cmd_ack(cmd_id, 0, 0, 0);
+        break;
+    }
+
+    case CMD_VOICE_STOP_CAPTURE:
+    case CMD_VOICE_PLAY_DATA:
+    case CMD_VOICE_FINISH_PLAYBACK:
+    case CMD_VOICE_CANCEL:
+    {
+        uint8_t error = wake_word_voice_command(connection_id, opcode, &frame->payload[1], frame->length - 1);
+        event_cmd_ack_t ack = {cmd_id, error != 0, error, 0};
+        send_scoped_event(connection_id, 0, error ? EVENT_ERROR : EVENT_CMD_ACK, &ack, sizeof(ack));
         break;
     }
 

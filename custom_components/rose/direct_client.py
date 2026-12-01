@@ -1,0 +1,237 @@
+"""Async facade over the bundled Rose TCP bridge."""
+from __future__ import annotations
+
+import asyncio
+from functools import partial
+import json
+from pathlib import Path
+import struct
+
+from .client import RoseApiError
+from .transport import protocol as wire
+from .transport.client import IoTAgentClient
+from .transport.connector import IoTAgentConnector
+
+
+class RoseDirectClient:
+    def __init__(self, host, port, token, expected_id=None):
+        self._transport = IoTAgentConnector(host, port, token, expected_id)
+        self._client = IoTAgentClient(transport=self._transport)
+        self._lock = asyncio.Lock()
+        self._known = set()
+        self._pairing = False
+        self._queue = asyncio.Queue(maxsize=128)
+        self._loop = asyncio.get_running_loop()
+        self._voice_listener = None
+        self._transport.set_event_callback(self._receive_frame)
+        for opcode, name in (
+            (wire.EVENT_BLE_DEVICE_IN_RANGE, "ble_device_in_range"),
+            (wire.EVENT_BLE_DEVICE_OUT_OF_RANGE, "ble_device_out_of_range"),
+            (wire.EVENT_BLE_RSSI, "ble_rssi"),
+            (wire.EVENT_BLE_PAIRING_ENABLED, "ble_pairing_enabled"),
+            (wire.EVENT_BLE_PAIRING_DISABLED, "ble_pairing_disabled"),
+            (wire.EVENT_BLE_STATUS, "ble_status"),
+        ):
+            self._client.events.register_callback(opcode, partial(self._forward, name))
+
+    @staticmethod
+    def _mac(raw):
+        return raw[::-1].hex(":")
+
+    def _receive_frame(self, frame):
+        payload = frame.payload
+        if payload and payload[0] in (0x73, 0x74, 0x75):
+            if self._voice_listener is not None and len(payload) >= 5:
+                session = int.from_bytes(payload[1:5], "little")
+                self._loop.call_soon_threadsafe(
+                    self._deliver_voice, self._transport.generation, payload[0], session, payload[5:],
+                )
+            return
+        self._client.events.handle_event(frame)
+
+    def _deliver_voice(self, generation, opcode, session, data):
+        if self._voice_listener and self.audio_ready and self.audio_on and generation == self._transport.generation:
+            self._voice_listener(opcode, session, data)
+
+    def set_voice_listener(self, listener):
+        self._voice_listener = listener
+
+    @property
+    def voice_generation(self):
+        return self._transport.generation
+
+    async def voice_command(self, generation, opcode, session, data=b""):
+        def send():
+            if generation != self._transport.generation or not self.audio_ready or not self.audio_on:
+                return None
+            return self._client.commands.audio_command(opcode, struct.pack("<I", session) + data)
+
+        await self._ack(send)
+
+    def _forward(self, name, event):
+        self._loop.call_soon_threadsafe(self._enqueue, self._transport.generation, name, event)
+
+    def _enqueue(self, generation, name, event):
+        if not self._transport.is_connected() or generation != self._transport.generation:
+            return
+        data = {"type": name}
+        if hasattr(event, "device_mac"):
+            data["mac"] = self._mac(event.device_mac)
+            self._known.add(data["mac"])
+        if hasattr(event, "rssi"):
+            data["rssi"] = event.rssi
+        if name == "ble_pairing_enabled":
+            self._pairing = True
+            data.update(pin_code=event.pin_code.decode("ascii"), timeout_s=event.timeout_s)
+        elif name == "ble_pairing_disabled":
+            self._pairing = False
+        elif name == "ble_status":
+            self._pairing = bool(event.pairing_enabled)
+            data["pairing_enabled"] = self._pairing
+        if self._queue.full():
+            self._queue.get_nowait()
+        self._queue.put_nowait((generation, data))
+
+    async def _call(self, operation, *args, **kwargs):
+        async with self._lock:
+            return await asyncio.to_thread(operation, *args, **kwargs)
+
+    async def start(self):
+        try:
+            await self._call(self._client.start)
+        except ValueError as exc:
+            raise RoseApiError(str(exc)) from exc
+
+    async def stop(self):
+        await self._call(self._client.stop)
+        self._pairing = False
+        while not self._queue.empty():
+            self._queue.get_nowait()
+
+    async def identify(self):
+        for _ in range(40):
+            if self._transport.is_connected() and self._transport.device_id:
+                return self._transport.device_id
+            await asyncio.sleep(0.1)
+        raise RoseApiError("ESP32 did not complete the handshake")
+
+    async def hardware_config(self):
+        path = Path(__file__).with_name("hardware_config.json")
+        return json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+
+    async def device_status(self):
+        return {"connected": self._transport.is_connected(), "ble_pairing_enabled": self._pairing}
+
+    async def ble_in_range(self):
+        devices = await self._call(self._client.get_ble_in_range)
+        if devices is None:
+            raise RoseApiError("Could not read ESP32 BLE presence state")
+        snapshot = [{**device, "mac": self._mac(device["mac"])} for device in devices]
+        self._known.update(device["mac"] for device in snapshot)
+        return snapshot
+
+    async def ble_device_names(self):
+        return {mac: mac for mac in sorted(self._known)}
+
+    async def websocket_messages(self):
+        connected = None
+        generation = None
+        while True:
+            current = self._transport.is_connected()
+            current_generation = self._transport.generation
+            if current != connected or (current and generation != current_generation):
+                if connected and current:
+                    self._pairing = False
+                    yield {"type": "connection_change", "connected": False}
+                connected = current
+                generation = current_generation
+                if not current:
+                    self._pairing = False
+                    while not self._queue.empty():
+                        self._queue.get_nowait()
+                if current:
+                    if getattr(self, "_audio_pins", None) and not self.audio_ready:
+                        await self.configure_audio(self._audio_pins)
+                yield {"type": "connection_change", "connected": current}
+                if current:
+                    await self._call(self._client.request_sync)
+            try:
+                event_generation, event = await asyncio.wait_for(self._queue.get(), timeout=0.5)
+            except TimeoutError:
+                continue
+            if connected and event_generation == generation and self._transport.is_connected():
+                yield event
+
+    async def _ack(self, method, *args, not_bound_ok=False):
+        def send():
+            cmd_id = method(*args)
+            if cmd_id is not None:
+                response = self._client.events.wait_for_response(cmd_id)
+                if self._client._check_ack(response):
+                    return
+                if not_bound_ok and self._client.last_error == wire.IOT_ERR_NOT_BOUND:
+                    return
+            raise RoseApiError("ESP32 did not confirm the command")
+
+        await self._call(send)
+
+    async def configure_signal_gpio(self, gpio):
+        await self._ack(self._client.commands.gpio_config, gpio, wire.GPIO_MODE_SIGNAL, 0, 0)
+
+    async def configure_audio(self, pins):
+        from .ports import AUDIO_PINS
+
+        payload = bytes(pins.get(key, 255) for key in AUDIO_PINS) if pins else b""
+        await self._ack(self._client.commands.audio_command, 0x70, payload)
+        self._audio_pins = dict(pins)
+        self.audio_generation = self._transport.generation if pins else None
+        self.audio_on = False
+
+    async def set_audio_enabled(self, enabled):
+        await self._ack(self._client.commands.audio_command, 0x71, bytes([enabled]))
+        self.audio_on = enabled
+
+    @property
+    def audio_connected(self):
+        return self._transport.is_connected()
+
+    @property
+    def audio_ready(self):
+        return self.audio_connected and getattr(self, "audio_generation", None) == self._transport.generation
+
+    async def play_audio_test(self):
+        await self._ack(self._client.commands.audio_command, 0x72)
+
+    async def configure_uart(self, uart_id, baudrate, tx_gpio, rx_gpio, data_bits, parity, stop_bits):
+        await self._ack(self._client.commands.uart_config, uart_id, baudrate, data_bits, parity, stop_bits, tx_gpio, rx_gpio)
+
+    async def unbind_uart(self, uart_id):
+        await self._ack(self._client.commands.port_unbind, wire.RESOURCE_UART, uart_id, not_bound_ok=True)
+
+    async def uart_send(self, uart_id, hex_command):
+        await self._ack(self._client.commands.uart_send, uart_id, bytes.fromhex(hex_command))
+        return {}
+
+    async def signal_tx(self, gpio, signal, carrier_hz, duty_cycle, repeat=1, repeat_gap_us=0):
+        edges = [(edge["level"], edge["duration_us"]) for edge in signal]
+        if not await self._call(self._client.send_signal, gpio, edges, 0, carrier_hz, duty_cycle, repeat, repeat_gap_us):
+            raise RoseApiError("ESP32 did not confirm signal transmission")
+        return {}
+
+    async def signal_exchange(self, gpio, signal, rx_total_us, rx_max_edges):
+        edges = [(edge["level"], edge["duration_us"]) for edge in signal]
+        captured = await self._call(
+            self._client.exchange_signals, gpio, edges, rx_total_us=rx_total_us, rx_max_edges=rx_max_edges,
+        )
+        if captured is None:
+            raise RoseApiError("ESP32 signal capture failed")
+        return [{"level": level, "duration_us": duration} for level, duration in captured]
+
+    async def ble_enable_pairing(self, timeout_s):
+        pin = await self._call(self._client.enable_ble_pairing, timeout_s)
+        if pin is None:
+            raise RoseApiError("ESP32 did not enable BLE pairing")
+        return {"pin_code": pin.decode("ascii"), "timeout_s": timeout_s}
+
+    async def ble_disable_pairing(self):
+        await self._ack(self._client.commands.ble_disable_pairing)

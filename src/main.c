@@ -1,6 +1,7 @@
 #include "iot_agent.h"
 #include "config.h"
 #include "nvs_store.h"
+#include "wake_word.h"
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -18,13 +19,20 @@
 #include "driver/uart.h"
 #include "driver/adc.h"
 #include "esp_timer.h"
+#include "mdns.h"
+
+#ifndef DEVICE_HOSTNAME
+#define DEVICE_HOSTNAME "rose-esp32"
+#endif
+#ifndef ROSE_LISTEN_PORT
+#define ROSE_LISTEN_PORT 8080
+#endif
 
 // Global variables
 static const char *TAG = "iot_agent";
 
 // Configuration
-const char *SERVER_IP = SERVER_IP_STR;
-uint16_t SERVER_PORT = SERVER_PORT_NUM;
+const uint16_t rose_listen_port = ROSE_LISTEN_PORT;
 const char *WIFI_SSID = WIFI_SSID_STR;
 const char *WIFI_PASS = WIFI_PASS_STR;
 
@@ -39,7 +47,7 @@ int client_sock = -1;
 uint16_t cmd_counter = 0;
 int connection_state = 0;
 uint32_t last_heartbeat_time = 0;
-uint32_t reconnect_interval = 1000; // Start with 1s
+SemaphoreHandle_t socket_mutex;
 
 // WiFi event handler (STA mode)
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
@@ -67,7 +75,10 @@ void wifi_init_sta(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    ESP_ERROR_CHECK(esp_netif_set_hostname(sta, DEVICE_HOSTNAME));
+    ESP_ERROR_CHECK(mdns_init());
+    ESP_ERROR_CHECK(mdns_hostname_set(DEVICE_HOSTNAME));
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -138,10 +149,11 @@ void app_main(void)
 
     // Initialize resources
     resource_mutex = xSemaphoreCreateMutex();
-    cmd_queue = xQueueCreate(QUEUE_SIZE, sizeof(msg_frame_t *));
-    send_queue = xQueueCreate(QUEUE_SIZE, sizeof(msg_frame_t *));
+    socket_mutex = xSemaphoreCreateMutex();
+    cmd_queue = xQueueCreate(QUEUE_SIZE, sizeof(queued_frame_t));
+    send_queue = xQueueCreate(QUEUE_SIZE, sizeof(queued_frame_t));
 
-    if (!resource_mutex || !cmd_queue || !send_queue)
+    if (!resource_mutex || !socket_mutex || !cmd_queue || !send_queue)
     {
         ESP_LOGE(TAG, "Failed to create queues/mutex");
         return;
@@ -167,7 +179,8 @@ void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(3000)); // Wait for WiFi to connect
 
     // Create tasks
-    xTaskCreate(tcp_client_task, "tcp_client", 4096, NULL, 5, NULL);
+    wake_word_start();
+    xTaskCreate(tcp_server_task, "tcp_server", 4096, NULL, 5, NULL);
     xTaskCreate(command_dispatcher_task, "cmd_dispatch", 4096, NULL, 5, NULL);
     xTaskCreate(send_task, "send_task", 4096, NULL, 4, NULL);
     xTaskCreate(heartbeat_task, "heartbeat", 2048, NULL, 3, NULL);

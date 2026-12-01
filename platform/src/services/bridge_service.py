@@ -2,11 +2,13 @@
 from __future__ import annotations
 import asyncio
 import logging
+import os
 import time
 from typing import Optional, Any, Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from ..bridge.client import IoTAgentClient
+from ..bridge.connector import IoTAgentConnector
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +26,11 @@ _event_callback: Optional[Callable[[dict], None]] = None
 def get_client() -> IoTAgentClient:
     global _client
     if _client is None:
-        _client = IoTAgentClient(host="0.0.0.0", port=8080)
+        _client = IoTAgentClient(transport=IoTAgentConnector(
+            os.getenv("ROSE_DEVICE_HOST", ""),
+            int(os.getenv("ROSE_DEVICE_PORT", "8080")),
+            os.getenv("ROSE_DEVICE_TOKEN", ""),
+        ))
     return _client
 
 
@@ -43,7 +49,7 @@ def _bridge_event_handler(event: Any):
 
 
 async def start_bridge():
-    """Start the bridge server (TCP listener) in a background thread."""
+    """Start the outbound ESP32 connection in a background thread."""
     client = get_client()
 
     # Register WS broadcast callbacks on the client's OWN event handler

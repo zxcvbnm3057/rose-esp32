@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import logging
 from types import MappingProxyType
 
 import voluptuous as vol
@@ -19,13 +20,25 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from .client import RoseApiError, RoseClient
 from .const import (
     CONF_BLE_DEVICES,
+    CONF_HOST,
     CONF_PLATFORM_URL,
+    CONF_PORT,
+    CONF_TOKEN,
     DOMAIN,
-    PLATFORMS,
+    entry_platforms,
     SUBENTRY_TYPE_BLE,
+    SUBENTRY_TYPE_CLIMATE,
+    SUBENTRY_TYPE_SENSOR,
+    gateway_identifier,
+    is_direct,
+    scoped_id,
 )
 from .coordinator import RoseCoordinator
 from .device_groups import prepare_device_registry
+from .direct_client import RoseDirectClient
+from .ports import audio_pins
+
+LOGGER = logging.getLogger(__name__)
 
 FRONTEND_URL = "/rose_frontend"
 FRONTEND_PATH = Path(__file__).parent / "www"
@@ -49,21 +62,45 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    client = RoseClient(async_get_clientsession(hass), entry.data[CONF_PLATFORM_URL])
+    direct = is_direct(entry)
+    if direct:
+        client = RoseDirectClient(
+            entry.data[CONF_HOST], entry.data[CONF_PORT], entry.data[CONF_TOKEN],
+            expected_id=entry.unique_id,
+        )
+    else:
+        client = RoseClient(async_get_clientsession(hass), entry.data[CONF_PLATFORM_URL])
     try:
+        if direct:
+            await client.start()
+            await client.identify()
+            for subentry in entry.subentries.values():
+                if subentry.subentry_type in (SUBENTRY_TYPE_CLIMATE, SUBENTRY_TYPE_SENSOR):
+                    await client.configure_signal_gpio(int(subentry.data["gpio"]))
+        pins = audio_pins(entry) if direct else {}
+        if pins:
+            await client.configure_audio(pins)
         hardware = await client.hardware_config()
+        coordinator = RoseCoordinator(hass, client)
+        await coordinator.async_config_entry_first_refresh()
     except RoseApiError as exc:
+        if direct:
+            await client.stop()
         raise ConfigEntryNotReady(str(exc)) from exc
-
-    coordinator = RoseCoordinator(hass, client)
-    await coordinator.async_config_entry_first_refresh()
+    except BaseException:
+        if direct:
+            await client.stop()
+        raise
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "client": client,
         "coordinator": coordinator,
         "hardware": hardware,
+        "entry": entry,
+        "audio_configured": bool(pins),
+        "platforms": entry_platforms(entry),
         "climate_entities": {},
     }
-    if CONF_BLE_DEVICES not in entry.options and not any(
+    if not direct and CONF_BLE_DEVICES not in entry.options and not any(
         subentry.subentry_type == SUBENTRY_TYPE_BLE
         for subentry in entry.subentries.values()
     ):
@@ -119,26 +156,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         options.pop(CONF_BLE_DEVICES, None)
         hass.config_entries.async_update_entry(entry, options=options)
     _prepare_device_registry(hass, entry, coordinator)
+    if direct and not pins:
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id("switch", DOMAIN, scoped_id(entry, "rose_audio_enabled"))
+        if entity_id is not None:
+            registry.async_remove(entity_id)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, hass.data[DOMAIN][entry.entry_id]["platforms"])
     await coordinator.async_start_websocket()
 
     if not hass.services.has_service(DOMAIN, "send_tcl"):
         async def async_send_tcl(call: ServiceCall) -> None:
-            key = call.data["climate"]
+            target = call.data["climate"]
+            matches = []
             for runtime in hass.data.get(DOMAIN, {}).values():
-                entity = runtime.get("climate_entities", {}).get(key)
-                if entity is not None:
-                    await entity.async_send_extended(
-                        econo=call.data.get("econo"),
-                        health=call.data.get("health"),
-                        turbo=call.data.get("turbo"),
-                        light=call.data.get("light"),
-                        timer_minutes=call.data.get("timer_minutes"),
-                        aux_heat=call.data.get("aux_heat"),
-                    )
-                    return
-            raise HomeAssistantError(f"Unknown Rose climate key: {key}")
+                for key, entity in runtime.get("climate_entities", {}).items():
+                    if target in (key, entity.entity_id):
+                        matches.append(entity)
+            if len(matches) != 1:
+                raise HomeAssistantError(f"Expected exactly one Rose climate for {target}; use its entity ID")
+            await matches[0].async_send_extended(
+                econo=call.data.get("econo"),
+                health=call.data.get("health"),
+                turbo=call.data.get("turbo"),
+                light=call.data.get("light"),
+                timer_minutes=call.data.get("timer_minutes"),
+                aux_heat=call.data.get("aux_heat"),
+            )
 
         hass.services.async_register(
             DOMAIN,
@@ -146,7 +190,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             async_send_tcl,
             schema=vol.Schema(
                 {
-                    vol.Required("climate"): cv.slug,
+                    vol.Required("climate"): vol.Any(cv.slug, cv.entity_id),
                     vol.Optional("econo"): cv.boolean,
                     vol.Optional("health"): cv.boolean,
                     vol.Optional("turbo"): cv.boolean,
@@ -164,10 +208,17 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, hass.data[DOMAIN][entry.entry_id]["platforms"])
     if unloaded:
-        await hass.data[DOMAIN][entry.entry_id]["coordinator"].async_stop_websocket()
-        hass.data[DOMAIN].pop(entry.entry_id)
+        runtime = hass.data[DOMAIN].pop(entry.entry_id)
+        await runtime["coordinator"].async_stop_websocket()
+        if is_direct(entry):
+            if runtime["audio_configured"] and runtime["client"].audio_connected:
+                try:
+                    await runtime["client"].configure_audio({})
+                except RoseApiError:
+                    LOGGER.warning("ESP32 did not confirm audio shutdown during unload")
+            await runtime["client"].stop()
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "send_tcl")
     return unloaded
@@ -181,14 +232,14 @@ async def async_remove_config_entry_device(
         for domain, identifier in device_entry.identifiers
         if domain == DOMAIN
     }
-    managed_identifiers = {(DOMAIN, "platform")}
+    managed_identifiers = {gateway_identifier(entry)}
     managed_identifiers.update(
-        (DOMAIN, identifier)
+        (DOMAIN, scoped_id(entry, identifier))
         for subentry in entry.subentries.values()
         if (identifier := subentry.unique_id) is not None
     )
     managed_identifiers.update(
-        (DOMAIN, f"ble_{mac}")
+        (DOMAIN, scoped_id(entry, f"ble_{mac}"))
         for subentry in entry.subentries.values()
         if subentry.subentry_type == SUBENTRY_TYPE_BLE
         for mac in subentry.data.get(CONF_BLE_DEVICES, [])
@@ -197,7 +248,7 @@ async def async_remove_config_entry_device(
         bool(rose_identifiers)
         and device_entry.identifiers.isdisjoint(managed_identifiers)
         and all(
-            identifier.startswith("ble_")
+            identifier.startswith(scoped_id(entry, "ble_"))
             for identifier in rose_identifiers
         )
     )

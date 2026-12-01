@@ -5,7 +5,7 @@ from homeassistant.components.device_tracker import ScannerEntity, SourceType
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_BLE_DEVICES, DOMAIN, SUBENTRY_TYPE_BLE
+from .const import CONF_BLE_DEVICES, DOMAIN, SUBENTRY_TYPE_BLE, gateway_identifier, is_direct, scoped_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -30,7 +30,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             )
 
         async_add_entities(
-            [RoseBleTracker(coordinator, mac, remove_selected_mac) for mac in selected_macs],
+            [RoseBleTracker(coordinator, mac, remove_selected_mac, entry) for mac in selected_macs],
             config_subentry_id=subentry_id,
         )
 
@@ -39,11 +39,12 @@ class RoseBleTracker(CoordinatorEntity, ScannerEntity):
     _attr_has_entity_name = True
     _attr_source_type = SourceType.BLUETOOTH_LE
 
-    def __init__(self, coordinator, mac: str, remove_selected_mac) -> None:
+    def __init__(self, coordinator, mac: str, remove_selected_mac, entry=None) -> None:
         super().__init__(coordinator)
+        self._entry = entry
         self._mac = mac
         self._remove_selected_mac = remove_selected_mac
-        self._attr_unique_id = f"rose_ble_{self._mac.replace(':', '')}"
+        self._attr_unique_id = scoped_id(entry, f"rose_ble_{self._mac.replace(':', '')}")
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -72,15 +73,16 @@ class RoseBleTracker(CoordinatorEntity, ScannerEntity):
 
     @property
     def available(self):
-        return super().available and bool((self.coordinator.data or {}).get("connected"))
+        data = self.coordinator.data or {}
+        return super().available and bool(data.get("connected")) and data.get("presence_ready", True)
 
     @property
     def device_info(self):
         return {
-            "identifiers": {(DOMAIN, f"ble_{self._mac}")},
-            "connections": {("bluetooth", self._mac)},
+            "identifiers": {(DOMAIN, scoped_id(self._entry, f"ble_{self._mac}"))},
+            **({} if is_direct(self._entry) else {"connections": {("bluetooth", self._mac)}}),
             "name": self.name,
             "manufacturer": "Rose",
             "model": "BLE presence device",
-            "via_device": (DOMAIN, "platform"),
+            "via_device": gateway_identifier(self._entry),
         }

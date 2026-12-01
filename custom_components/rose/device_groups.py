@@ -9,6 +9,9 @@ from .const import (
     SUBENTRY_TYPE_CLIMATE,
     SUBENTRY_TYPE_LIGHT,
     climate_protocol_name,
+    gateway_identifier,
+    is_direct,
+    scoped_id,
 )
 
 
@@ -22,7 +25,7 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
             specs.append(
                 {
                     "subentry_id": subentry_id,
-                    "identifier": (DOMAIN, f"climate_{key}"),
+                    "identifier": (DOMAIN, scoped_id(entry, f"climate_{key}")),
                     "name": config.get("name", key.replace("_", " ").title()),
                     "model": climate_protocol_name(config),
                 }
@@ -32,7 +35,7 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
             specs.append(
                 {
                     "subentry_id": subentry_id,
-                    "identifier": (DOMAIN, f"light_{key}"),
+                    "identifier": (DOMAIN, scoped_id(entry, f"light_{key}")),
                     "name": config.get("name", key.replace("_", " ").title()),
                     "model": "UART light controller",
                 }
@@ -42,8 +45,8 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
                 specs.append(
                     {
                         "subentry_id": subentry_id,
-                        "identifier": (DOMAIN, f"ble_{mac}"),
-                        "connection": ("bluetooth", mac),
+                        "identifier": (DOMAIN, scoped_id(entry, f"ble_{mac}")),
+                        **({} if is_direct(entry) else {"connection": ("bluetooth", mac)}),
                         "name": ble_states.get(mac, {}).get("name", mac),
                         "model": "BLE presence device",
                     }
@@ -55,8 +58,8 @@ def prepare_device_registry(device_registry, entry, ble_states: dict) -> None:
     """Register the platform and all subentry-owned devices."""
     device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, "platform")},
-        name="Rose Platform",
+        identifiers={gateway_identifier(entry)},
+        name=entry.title if is_direct(entry) else "Rose Platform",
         manufacturer="Rose",
     )
     for spec in device_group_specs(entry, ble_states):
@@ -69,6 +72,6 @@ def prepare_device_registry(device_registry, entry, ble_states: dict) -> None:
             name=spec["name"],
             manufacturer="Rose",
             model=spec["model"],
-            via_device=(DOMAIN, "platform"),
+            via_device=gateway_identifier(entry),
             **identifiers_connections,
         )

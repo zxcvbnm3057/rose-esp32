@@ -180,6 +180,24 @@ QueueHandle_t get_signal_rx_queue(void)
     return gpio_signal_rx_queue;
 }
 
+/* Track queued and running work even if PORT_UNBIND clears gpio_table. */
+static uint32_t pending_gpio[31];
+
+bool gpio_signal_uses_gpio(uint8_t gpio)
+{
+    return __atomic_load_n(&pending_gpio[gpio], __ATOMIC_ACQUIRE) != 0;
+}
+
+void gpio_signal_hold_gpio(uint8_t gpio)
+{
+    __atomic_fetch_add(&pending_gpio[gpio], 1, __ATOMIC_RELAXED);
+}
+
+void gpio_signal_release_gpio(uint8_t gpio)
+{
+    __atomic_fetch_sub(&pending_gpio[gpio], 1, __ATOMIC_RELEASE);
+}
+
 // GPIO Signal TX Task - handles time-critical signal transmission
 void gpio_signal_tx_task(void *pvParameters)
 {
@@ -205,6 +223,7 @@ void gpio_signal_tx_task(void *pvParameters)
                     event_cmd_ack_t err = {item.cmd_id, 1, IOT_ERR_INVALID_ARG};
                     send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
                     free(item.signal_data);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
             }
@@ -215,6 +234,7 @@ void gpio_signal_tx_task(void *pvParameters)
                 event_cmd_ack_t err = {item.cmd_id, 1, IOT_ERR_RESOURCE_EXHAUSTED};
                 send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
                 free(item.signal_data);
+                gpio_signal_release_gpio(item.gpio);
                 continue;
             }
             if (item.do_rx && !item.signal_data)
@@ -225,6 +245,7 @@ void gpio_signal_tx_task(void *pvParameters)
                     send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
                     release_rmt_tx_channel(item.tx_channel);
                     free(item.signal_data);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
             }
@@ -271,6 +292,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         release_rmt_rx_channel(item.rx_channel);
                     }
                     free(item.signal_data);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
                 tx_ret = rmt_driver_install(tx_config.channel, 0, 0);
@@ -284,6 +306,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         release_rmt_rx_channel(item.rx_channel);
                     }
                     free(item.signal_data);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
 
@@ -316,6 +339,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         release_rmt_rx_channel(item.rx_channel);
                         free(exchange_capture.edges);
                         free(item.signal_data);
+                        gpio_signal_release_gpio(item.gpio);
                         continue;
                     }
                     gpio_intr_disable(item.gpio);
@@ -337,6 +361,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         free(exchange_capture.edges);
                     }
                     free(item.signal_data);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
 
@@ -402,6 +427,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         free(exchange_capture.edges);
                     }
                     free(item.signal_data);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
 
@@ -465,6 +491,7 @@ void gpio_signal_tx_task(void *pvParameters)
                 {
                     event_cmd_ack_t err = {item.cmd_id, 1, IOT_ERR_RESOURCE_EXHAUSTED};
                     send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
 
@@ -500,6 +527,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         event_cmd_ack_t err = {item.cmd_id, 1, (rx_ret == ESP_ERR_NOT_FOUND) ? IOT_ERR_RESOURCE_EXHAUSTED : IOT_ERR_DRIVER};
                         send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
                         release_rmt_rx_channel(item.rx_channel);
+                        gpio_signal_release_gpio(item.gpio);
                         continue;
                     }
                     rx_ret = rmt_driver_install(rx_config.channel, 1000, 0);
@@ -508,6 +536,7 @@ void gpio_signal_tx_task(void *pvParameters)
                         event_cmd_ack_t err = {item.cmd_id, 1, (rx_ret == ESP_ERR_NOT_SUPPORTED) ? IOT_ERR_UNSUPPORTED : IOT_ERR_RESOURCE_EXHAUSTED};
                         send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
                         release_rmt_rx_channel(item.rx_channel);
+                        gpio_signal_release_gpio(item.gpio);
                         continue;
                     }
                     rmt_rx_start(rx_config.channel, true);
@@ -585,6 +614,7 @@ void gpio_signal_tx_task(void *pvParameters)
                 release_rmt_tx_channel(item.tx_channel);
                 free(item.signal_data);
             }
+            gpio_signal_release_gpio(item.gpio);
         }
     }
 }
@@ -635,6 +665,7 @@ void gpio_signal_rx_task(void *pvParameters)
                 event_cmd_ack_t err = {item.cmd_id, 1, IOT_ERR_NO_MEM};
                 send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
                 release_rmt_rx_channel(item.rx_channel);
+                gpio_signal_release_gpio(item.gpio);
                 continue;
             }
 
@@ -659,6 +690,7 @@ void gpio_signal_rx_task(void *pvParameters)
                     free(edges);
                     capture_edges = NULL;
                     release_rmt_rx_channel(item.rx_channel);
+                    gpio_signal_release_gpio(item.gpio);
                     continue;
                 }
             }
@@ -695,6 +727,7 @@ void gpio_signal_rx_task(void *pvParameters)
             free(edges);
             capture_edges = NULL;
             release_rmt_rx_channel(item.rx_channel);
+            gpio_signal_release_gpio(item.gpio);
 
             // Send ACK
             event_cmd_ack_t ack = {item.cmd_id, 0, 0};

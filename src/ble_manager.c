@@ -11,6 +11,7 @@
 #include "services/hid/ble_svc_hid.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 
 static const char *TAG = "ble_manager";
 
@@ -740,8 +741,8 @@ void ble_enable_pairing(uint16_t cmd_id, uint32_t timeout_s)
     ble_pairing_timeout_s = timeout_s;
     ble_pairing_start_time = (uint32_t)(esp_timer_get_time() / 1000000);
     for (int i = 0; i < 6; i++)
-        ble_pairing_pin[i] = (uint8_t)((esp_timer_get_time() + i) % 10) + '0';
-    ESP_LOGI(TAG, "Pairing enabled PIN=%.6s timeout=%us", ble_pairing_pin, timeout_s);
+        ble_pairing_pin[i] = (uint8_t)(esp_random() % 10) + '0';
+    ESP_LOGI(TAG, "Pairing enabled timeout=%us", timeout_s);
     event_ble_pairing_enabled_t evt = {0};
     evt.cmd_id = cmd_id;
     memcpy(evt.pin_code, ble_pairing_pin, 6);
@@ -886,8 +887,9 @@ void ble_rssi_task(void *pvParameters)
                 struct ble_gap_conn_desc d;
                 if (ble_gap_conn_find(dev->conn_handle, &d) != 0)
                     continue; // link gone; timeout path will expire it
-                int8_t rssi = -60;
-                ble_gap_conn_rssi(dev->conn_handle, &rssi);
+                int8_t rssi;
+                if (ble_gap_conn_rssi(dev->conn_handle, &rssi) != 0)
+                    continue;
                 device_mark_active(dev, rssi, dev->conn_handle, now);
                 event_ble_rssi_t evt = {0};
                 memcpy(evt.device_mac, d.peer_id_addr.val, 6);
