@@ -56,15 +56,15 @@ HA OS 可通过 Samba share、Studio Code Server 或 SSH add-on 写入 `/config`
 1. Settings -> Devices & services -> Add integration。
 2. 搜索 `Rose`。
 3. 填写 ESP32 的 `.local`、`.lan` 或 IPv4、端口和访问令牌，再选择零个或多个 UART，分别填写引脚与串口参数。重新配置时仍可编辑端口；被 UART 灯引用的端口不可删除。
-4. 打开 Rose 集成条目，通过“添加条目”选择“空调”或“UART 灯”。
-5. 添加空调时先选择稳定标识、显示名称和厂商协议，再填写该协议的红外参数。
+4. 打开对应 Rose ESP32 条目，选择「添加 BLE 设备」或「添加 IO 设备」。BLE 引导会提示准备或配对，然后列出可跟踪的设备。
+5. IO 引导先单选通讯协议，再配置引脚，最后选择设备类型并填写参数。添加 UART 灯时，第二页选择已绑定 TX/RX 引脚的 UART 端口。
 6. 每个空调和 UART 灯都是独立 Config Subentry，可在 Rose 集成条目中直接编辑或删除。
 
 ESP32-C6 固件日志走 UART0（115200、8N1）。PlatformIO 的刷写和监视端口设为 `COM4`，应连接板上的 USB-to-UART 接口；如果 Windows 分配了其他端口，请先核对设备管理器。UART0 保留给调试，外设使用 UART1；不要复用 UART0 的 GPIO16/GPIO17。
 
 Rose 最低要求 Home Assistant 2025.3。设备配置已从旧 `entry.options` 模型直接切换为 Config Subentry，不迁移旧数据；升级后旧版中添加的空调和 UART 灯不会继续加载，需要在 Rose 集成条目中重新添加。
 
-设备的稳定标识只在新增时填写，创建后不能修改；名称、厂商协议、GPIO、首次使用默认温度、重复参数和 UART 指令都可以通过对应 Subentry 的编辑入口修改。稳定标识保持不变，从而保持实体 ID、历史和恢复状态稳定。
+新增 IO 设备时自动生成稳定标识。升级现有子条目时保留原有标识和设备归属。名称、厂商协议、GPIO、首次使用默认温度、重复参数和 UART 指令可通过对应子条目的编辑入口修改。
 
 直连不会转换旧 Platform URL 条目。已有的 URL 条目仍可使用原 REST/WS，但不要让 Platform 与 HA 直连条目争用同一台板。
 

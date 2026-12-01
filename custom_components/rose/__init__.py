@@ -1,6 +1,7 @@
 """Rose Home Assistant integration."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import logging
 from types import MappingProxyType
@@ -25,10 +26,13 @@ from .const import (
     CONF_PORT,
     CONF_TOKEN,
     DOMAIN,
+    IO_DEVICE_TYPES,
     entry_platforms,
     SUBENTRY_TYPE_BLE,
     SUBENTRY_TYPE_CLIMATE,
+    SUBENTRY_TYPE_IO,
     SUBENTRY_TYPE_SENSOR,
+    device_kind,
     gateway_identifier,
     is_direct,
     scoped_id,
@@ -61,6 +65,27 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     add_extra_js_url(hass, FRONTEND_MODULE_URL)
     return True
 
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if entry.version != 1:
+        return False
+    if entry.minor_version >= 2:
+        return True
+
+    buses = {kind: bus for bus, kinds in IO_DEVICE_TYPES.items() for kind in kinds}
+    subentries = {
+        subentry_id: replace(
+            subentry,
+            subentry_type=SUBENTRY_TYPE_IO,
+            data=MappingProxyType({**subentry.data, "device_type": kind, "bus": buses[kind]}),
+        ) if (kind := subentry.subentry_type) in buses else subentry
+        for subentry_id, subentry in entry.subentries.items()
+    }
+    # Replace the collection in place so HA keeps its entity/device links to the same subentry IDs.
+    hass.config_entries._async_update_entry(entry, subentries=subentries, minor_version=2)  # noqa: SLF001
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     direct = is_direct(entry)
     if direct:
@@ -75,7 +100,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await client.start()
             await client.identify()
             for subentry in entry.subentries.values():
-                if subentry.subentry_type in (SUBENTRY_TYPE_CLIMATE, SUBENTRY_TYPE_SENSOR):
+                if device_kind(subentry) in (SUBENTRY_TYPE_CLIMATE, SUBENTRY_TYPE_SENSOR):
                     await client.configure_signal_gpio(int(subentry.data["gpio"]))
         pins = audio_pins(entry) if direct else {}
         if pins:

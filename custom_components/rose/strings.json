@@ -43,6 +43,25 @@
         }
     },
     "config_subentries": {
+        "io": {
+            "title": "IO device",
+            "entry_type": "IO device",
+            "initiate_flow": {"user": "Add IO device", "reconfigure": "Edit IO device"},
+            "step": {
+                "user": {"title": "Choose a communication protocol", "data": {"bus": "Protocol"}},
+                "pins": {"title": "Configure pins", "data": {"gpio": "GPIO", "uart_id": "UART port and pin assignment", "bclk_gpio": "BCLK GPIO", "ws_gpio": "WS GPIO", "data_gpio": "Data GPIO"}},
+                "device": {"title": "Describe the device", "data": {"device_type": "Device type", "name": "Display name", "protocol": "Manufacturer protocol", "temperature": "Initial target temperature", "repeat": "Total transmissions", "repeat_gap_us": "Repeat gap (microseconds)", "on": "On command (hex)", "off": "Off command (hex)"}}
+            },
+            "error": {
+                "no_uart": "Configure a UART port and its pins in the ESP32 entry first.",
+                "already_configured": "The selected audio device type is already configured.",
+                "pin_conflict": "Choose distinct, unused GPIOs.",
+                "invalid_pin": "Choose pins that support this device type.",
+                "cannot_apply": "The ESP32 rejected the audio configuration. Check the pin assignments.",
+                "invalid_hex": "Enter a nonempty hexadecimal command."
+            },
+            "abort": {"cannot_connect": "The ESP32 or Rose Platform is unavailable.", "no_pins": "No suitable pins are available.", "already_configured": "The audio device types for this ESP32 are already configured.", "reconfigure_successful": "IO device updated."}
+        },
         "microphone": {
             "title": "I2S microphone", "entry_type": "I2S microphone",
             "initiate_flow": {"user": "Add microphone", "reconfigure": "Edit microphone"},
@@ -146,12 +165,13 @@
             "title": "BLE devices",
             "entry_type": "BLE devices",
             "initiate_flow": {
-                "user": "Manually sync BLE devices",
+                "user": "Add BLE device",
                 "reconfigure": "Manually sync BLE devices"
             },
             "step": {
-                "user": {
-                    "title": "Manually sync BLE devices",
+                "user": {"title": "Prepare a BLE device", "description": "Make the device discoverable or pair it with the ESP32, then continue to choose devices to track."},
+                "ble_select": {
+                    "title": "Select BLE devices",
                     "description": "Select BLE devices to track. For legacy Platform entries, this form only adds devices.\n\nCurrently tracked: {selected_devices}",
                     "data": {
                         "ble_devices": "Devices to add"
@@ -166,9 +186,12 @@
                 }
             },
             "error": {
-                "cannot_connect": "Unable to fetch BLE devices."
+                "cannot_connect": "Unable to fetch BLE devices.",
+                "device_unavailable": "A selected device is no longer available. Refresh your selection.",
+                "no_devices_selected": "Select at least one device."
             },
             "abort": {
+                "cannot_connect": "The ESP32 or Rose Platform is unavailable.",
                 "already_configured": "BLE device synchronization is already configured.",
                 "reconfigure_successful": "BLE devices synchronized successfully."
             }
@@ -206,6 +229,10 @@
                 "reconfigure_successful": "Temperature and humidity sensor updated successfully."
             }
         }
+    },
+    "selector": {
+        "bus": {"options": {"i2s": "I²S", "infrared": "Infrared", "uart": "UART", "single_wire": "Single-wire GPIO"}},
+        "device_type": {"options": {"microphone": "I²S microphone", "speaker": "I²S speaker", "climate": "Air conditioner", "light": "UART light", "sensor": "DHT11 temperature and humidity sensor"}}
     },
     "entity": {
         "binary_sensor": {"microphone_active": {"name": "Microphone active"}},

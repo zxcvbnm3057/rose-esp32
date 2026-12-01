@@ -9,6 +9,7 @@ from .const import (
     SUBENTRY_TYPE_CLIMATE,
     SUBENTRY_TYPE_LIGHT,
     climate_protocol_name,
+    device_kind,
     gateway_identifier,
     is_direct,
     scoped_id,
@@ -20,7 +21,8 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
     specs = []
     for subentry_id, subentry in entry.subentries.items():
         config = dict(subentry.data)
-        if subentry.subentry_type == SUBENTRY_TYPE_CLIMATE:
+        kind = device_kind(subentry)
+        if kind == SUBENTRY_TYPE_CLIMATE:
             key = config[CONF_KEY]
             specs.append(
                 {
@@ -30,7 +32,7 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
                     "model": climate_protocol_name(config),
                 }
             )
-        elif subentry.subentry_type == SUBENTRY_TYPE_LIGHT:
+        elif kind == SUBENTRY_TYPE_LIGHT:
             key = config[CONF_KEY]
             specs.append(
                 {
@@ -40,7 +42,7 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
                     "model": "UART light controller",
                 }
             )
-        elif subentry.subentry_type == SUBENTRY_TYPE_BLE:
+        elif kind == SUBENTRY_TYPE_BLE:
             for mac in config.get(CONF_BLE_DEVICES, []):
                 specs.append(
                     {

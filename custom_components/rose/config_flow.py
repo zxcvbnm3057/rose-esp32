@@ -12,7 +12,14 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .client import RoseApiError, RoseClient
 from .const import (
@@ -26,12 +33,15 @@ from .const import (
     CONF_UARTS,
     DEFAULT_PORT,
     DOMAIN,
+    IO_DEVICE_TYPES,
     SUBENTRY_TYPE_BLE,
     SUBENTRY_TYPE_CLIMATE,
+    SUBENTRY_TYPE_IO,
     SUBENTRY_TYPE_LIGHT,
     SUBENTRY_TYPE_SENSOR,
     SUBENTRY_TYPE_MICROPHONE,
     SUBENTRY_TYPE_SPEAKER,
+    device_kind,
     is_direct,
 )
 from .direct_client import RoseDirectClient
@@ -50,6 +60,7 @@ async def _validate_platform(hass, url: str) -> None:
 
 class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         self._connection = {}
@@ -63,11 +74,8 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_supported_subentry_types(cls, config_entry):
         return {
-            **({SUBENTRY_TYPE_MICROPHONE: RoseMicrophoneFlow, SUBENTRY_TYPE_SPEAKER: RoseSpeakerFlow} if is_direct(config_entry) else {}),
             SUBENTRY_TYPE_BLE: RoseBleSubentryFlow,
-            SUBENTRY_TYPE_CLIMATE: RoseClimateSubentryFlow,
-            SUBENTRY_TYPE_LIGHT: RoseLightSubentryFlow,
-            SUBENTRY_TYPE_SENSOR: RoseSensorSubentryFlow,
+            SUBENTRY_TYPE_IO: RoseIOFlow,
         }
 
     async def async_step_user(self, user_input=None):
@@ -170,7 +178,7 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def _subentry_data(self, subentry_type):
         if self._old_entry:
-            return [s.data for s in self._old_entry.subentries.values() if s.subentry_type == subentry_type]
+            return [s.data for s in self._old_entry.subentries.values() if device_kind(s) == subentry_type]
         return []
 
     async def async_step_uart_select(self, user_input=None):
@@ -243,60 +251,15 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=self._connection[CONF_HOST], data=data)
 
 
-class RoseAudioFlow(config_entries.ConfigSubentryFlow):
-    kind = SUBENTRY_TYPE_MICROPHONE
+class RoseSubentryFlow(config_entries.ConfigSubentryFlow):
+    def _get_entry(self):
+        return self.hass.config_entries.async_get_known_entry(self.handler[0])
 
-    async def _form(self, step, user_input=None, subentry=None):
-        entry = self._get_entry()
-        runtime = self.hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-        if not runtime:
-            return self.async_abort(reason="cannot_connect")
-        hardware = runtime["hardware"]
-        others = audio_pins(entry, subentry.subentry_id if subentry else None)
-        occupied = set(others.values())
-        occupied.update(pin for config in entry.data.get(CONF_UARTS, {}).values() for pin in (config["tx_gpio"], config["rx_gpio"]))
-        occupied.update(s.data["gpio"] for s in entry.subentries.values() if "gpio" in s.data)
-        keys = AUDIO_PINS[:3] if self.kind == SUBENTRY_TYPE_MICROPHONE else AUDIO_PINS[3:]
-        errors = {}
-        if user_input is not None:
-            if error := audio_pin_error(user_input, hardware, occupied):
-                errors["base"] = error
-            else:
-                try:
-                    await runtime["client"].configure_audio({**others, **user_input})
-                except RoseApiError:
-                    errors["base"] = "cannot_apply"
-                else:
-                    runtime["audio_configured"] = True
-                    if subentry:
-                        return self.async_update_and_abort(entry, subentry, data=user_input)
-                    return self.async_create_entry(title="I2S microphone" if self.kind == SUBENTRY_TYPE_MICROPHONE else "I2S speaker", data=user_input, unique_id=self.kind)
-        schema = {}
-        for key in keys:
-            choices = pin_choices(hardware, "input" if key == "rx_data" else "output")
-            choices = {pin: label for pin, label in choices.items() if pin not in occupied}
-            field = vol.Required(key, default=subentry.data[key]) if subentry else vol.Required(key)
-            schema[field] = vol.In(choices)
-        return self.async_show_form(step_id=step, data_schema=vol.Schema(schema), errors=errors)
-
-    async def async_step_user(self, user_input=None):
-        if any(s.subentry_type == self.kind for s in self._get_entry().subentries.values()):
-            return self.async_abort(reason="already_configured")
-        return await self._form("user", user_input)
-
-    async def async_step_reconfigure(self, user_input=None):
-        return await self._form("reconfigure", user_input, self._get_reconfigure_subentry())
+    def _runtime(self):
+        return self.hass.data.get(DOMAIN, {}).get(self.handler[0], {})
 
 
-class RoseMicrophoneFlow(RoseAudioFlow):
-    pass
-
-
-class RoseSpeakerFlow(RoseAudioFlow):
-    kind = SUBENTRY_TYPE_SPEAKER
-
-
-class RoseBleSubentryFlow(config_entries.ConfigSubentryFlow):
+class RoseBleSubentryFlow(RoseSubentryFlow):
     def _existing_subentry(self):
         return next(
             (
@@ -307,15 +270,16 @@ class RoseBleSubentryFlow(config_entries.ConfigSubentryFlow):
             None,
         )
 
-    async def _async_step_sync(self, user_input=None, subentry=None):
+    async def _async_step_sync(self, step, user_input, subentry):
         entry = self._get_entry()
         selected = list((subentry.data if subentry else entry.options).get(CONF_BLE_DEVICES, []))
         errors = {}
 
-        runtime = self.hass.data.get(DOMAIN, {}).get(self._entry_id, {})
-        client = runtime.get("client")
+        client = self._runtime().get("client")
+        if client is None:
+            return self.async_abort(reason="cannot_connect")
         try:
-            known_devices = await client.ble_device_names() if client else {}
+            known_devices = await client.ble_device_names()
         except RoseApiError:
             known_devices = {}
             errors["base"] = "cannot_connect"
@@ -332,17 +296,22 @@ class RoseBleSubentryFlow(config_entries.ConfigSubentryFlow):
 
         if user_input is not None and not errors:
             added = list(user_input.get(CONF_BLE_DEVICES, []))
-            data = {CONF_BLE_DEVICES: added if direct else [*selected, *[mac for mac in added if mac not in selected]]}
-            if subentry is not None:
-                return self.async_update_and_abort(entry, subentry, data=data)
-            return self.async_create_entry(title="BLE devices", data=data, unique_id="ble_devices")
+            if set(added) - available.keys():
+                errors[CONF_BLE_DEVICES] = "device_unavailable"
+            elif not added and subentry is None and not selected:
+                errors[CONF_BLE_DEVICES] = "no_devices_selected"
+            else:
+                data = {CONF_BLE_DEVICES: added if direct else [*selected, *added]}
+                if subentry is not None:
+                    return self.async_update_and_abort(entry, subentry, data=data)
+                return self.async_create_entry(title="BLE devices", data=data, unique_id="ble_devices")
 
         selected_labels = [
             f"{known_devices.get(mac, mac)} ({mac})"
             for mac in selected
         ]
         return self.async_show_form(
-            step_id="user" if subentry is None else "reconfigure",
+            step_id=step,
             data_schema=vol.Schema(
                 {
                     vol.Optional(CONF_BLE_DEVICES, default=selected if direct else []): cv.multi_select(available),
@@ -355,280 +324,211 @@ class RoseBleSubentryFlow(config_entries.ConfigSubentryFlow):
         )
 
     async def async_step_user(self, user_input=None):
-        return await self._async_step_sync(user_input, self._existing_subentry())
+        if user_input is not None:
+            return await self.async_step_ble_select()
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({}))
+
+    async def async_step_ble_select(self, user_input=None):
+        return await self._async_step_sync("ble_select", user_input, self._existing_subentry())
 
     async def async_step_reconfigure(self, user_input=None):
-        return await self._async_step_sync(user_input, self._get_reconfigure_subentry())
+        return await self._async_step_sync("reconfigure", user_input, self._get_reconfigure_subentry())
 
 
-class RoseDeviceSubentryFlow(config_entries.ConfigSubentryFlow):
+class RoseIOFlow(RoseSubentryFlow):
+    _i2s_fields = ("bclk_gpio", "ws_gpio", "data_gpio")
+
+    def __init__(self):
+        self._bus = None
+        self._pins = {}
+        self._editing = None
+
     def _hardware(self) -> dict:
-        runtime = self.hass.data.get(DOMAIN, {}).get(self._entry_id, {})
-        hardware = runtime.get("hardware", {})
-        return hardware if isinstance(hardware, dict) else {}
+        return self._runtime().get("hardware", {})
 
-    @staticmethod
-    def _choices(values, current, label) -> dict[int, str]:
-        choices = {int(value): label(int(value)) for value in values}
-        if current is not None:
-            current_value = int(current)
-            choices.setdefault(current_value, label(current_value))
-        return choices
+    @property
+    def _current(self):
+        return self._editing.data if self._editing else {}
 
-    def _signal_gpio_choices(self, current=None) -> dict[int, str]:
-        pins = self._hardware().get("pins", [])
-        gpios = [
-            pin["gpio"]
-            for pin in pins
-            if isinstance(pin, dict)
-            and isinstance(pin.get("gpio"), int)
-            and pin["gpio"] >= 0
-            and not pin.get("reserved", False)
-            and isinstance(pin.get("capabilities"), dict)
-            and pin["capabilities"].get("signal", False)
-        ]
-        if not gpios and not is_direct(self._get_entry()):
-            gpios = list(range(31))
-        return self._choices(gpios, current, lambda gpio: f"GPIO {gpio}")
-
-    def _uart_choices(self, current=None) -> dict[int, str]:
-        if is_direct(self._get_entry()):
-            return self._choices(self._get_entry().data.get(CONF_UARTS, {}), None, lambda uart: f"UART {uart}")
-        capabilities = self._hardware().get("capabilities", {})
-        uart_count = capabilities.get("uart_count", 0) if isinstance(capabilities, dict) else 0
-        uart_ids = range(max(0, int(uart_count))) if uart_count else range(3)
-        return self._choices(uart_ids, current, lambda uart_id: f"UART {uart_id}")
-
-    def _gpio_in_use(self, gpio, excluded=None) -> bool:
+    def _occupied(self):
         entry = self._get_entry()
         if not is_direct(entry):
-            return False
-        return gpio in audio_pins(entry).values() or any(
-            gpio in (config["tx_gpio"], config["rx_gpio"]) for config in entry.data.get(CONF_UARTS, {}).values()
-        ) or any(
-            subentry is not excluded and subentry.data.get("gpio") == gpio
+            return set()
+        excluded_id = self._editing.subentry_id if self._editing else None
+        return set(audio_pins(entry, excluded_id).values()) | {
+            config[field]
+            for config in entry.data.get(CONF_UARTS, {}).values()
+            for field in ("tx_gpio", "rx_gpio")
+        } | {
+            subentry.data["gpio"]
             for subentry in entry.subentries.values()
-        )
+            if subentry is not self._editing and "gpio" in subentry.data
+        }
 
-    def _climate_settings_schema(self, current: dict, include_name: bool = False) -> vol.Schema:
-        current_gpio = current.get("gpio", 4)
-        current_repeat = current.get("repeat", 1)
-        schema = {}
-        if include_name:
-            schema[vol.Required(CONF_NAME, default=current.get(CONF_NAME, ""))] = cv.string
-        schema.update({
-            vol.Required("gpio", default=current_gpio): vol.In(
-                self._signal_gpio_choices(current_gpio)
-            ),
-            vol.Required("temperature", default=current.get("temperature", 26)): vol.All(
-                vol.Coerce(float), vol.Range(min=16, max=31)
-            ),
-            vol.Required("repeat", default=current_repeat): vol.In(
-                self._choices(range(1, 101), current_repeat, str)
-            ),
-            vol.Required("repeat_gap_us", default=current.get("repeat_gap_us", 0)): vol.All(
-                vol.Coerce(int), vol.Range(min=0, max=100000)
-            ),
-        })
-        return vol.Schema(schema)
-
-    def _light_schema(self, current: dict, include_key: bool) -> vol.Schema:
-        schema = {}
-        if include_key:
-            schema[vol.Required(CONF_KEY, default="")] = cv.string
-        choices = self._uart_choices(current.get("uart_id"))
-        current_uart_id = current.get("uart_id", next(iter(choices), 1))
-        schema.update(
-            {
-                vol.Required(CONF_NAME, default=current.get(CONF_NAME, "")): cv.string,
-                vol.Required("uart_id", default=current_uart_id): vol.In(
-                    choices
-                ),
-                vol.Required("on", default=current.get("on", "")): cv.string,
-                vol.Required("off", default=current.get("off", "")): cv.string,
-            }
-        )
-        return vol.Schema(schema)
-
-    def _key_error(self, key: str) -> str | None:
-        try:
-            cv.slug(key)
-        except vol.Invalid:
-            return "invalid_key"
-        if any(
-            subentry.data.get(CONF_KEY) == key
-            for subentry in self._get_entry().subentries.values()
-        ):
-            return "key_already_in_use"
-        return None
-
-
-class RoseClimateSubentryFlow(RoseDeviceSubentryFlow):
-    def __init__(self) -> None:
-        self._pending: dict | None = None
-
-    async def async_step_user(self, user_input=None):
-        errors = {}
-        if user_input is not None:
-            if error := self._key_error(user_input[CONF_KEY]):
-                errors[CONF_KEY] = error
-            else:
-                self._pending = dict(user_input)
-                return await self.async_step_protocol()
-        return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_KEY, default=""): cv.string,
-                    vol.Required(CONF_NAME, default=""): cv.string,
-                    vol.Required("protocol", default="tcl"): vol.In(CLIMATE_PROTOCOL_CHOICES),
-                }
-            ),
-            errors=errors,
-        )
-
-    async def async_step_protocol(self, user_input=None):
-        if self._pending is None:
-            return await self.async_step_user()
-        errors = {}
-        if user_input is not None and self._gpio_in_use(user_input["gpio"]):
-            errors["gpio"] = "pin_conflict"
-        elif user_input is not None:
-            data = {**self._pending, **user_input}
-            return self.async_create_entry(
-                title=data[CONF_NAME],
-                data=data,
-                unique_id=f"climate_{data[CONF_KEY]}",
-            )
-        return self.async_show_form(
-            step_id="protocol",
-            data_schema=self._climate_settings_schema({}),
-            errors=errors,
-            description_placeholders={
-                "protocol": CLIMATE_PROTOCOL_CHOICES[self._pending["protocol"]]
-            },
-        )
-
-    async def async_step_reconfigure(self, user_input=None):
-        subentry = self._get_reconfigure_subentry()
-        current = dict(subentry.data)
-        errors = {}
-        if user_input is not None and self._gpio_in_use(user_input["gpio"], subentry):
-            errors["gpio"] = "pin_conflict"
-        elif user_input is not None:
-            data = {CONF_KEY: current[CONF_KEY], **user_input}
-            return self.async_update_and_abort(
-                self._get_entry(), subentry, title=data[CONF_NAME], data=data
-            )
-        schema = self._climate_settings_schema(current, include_name=True).extend(
-            {vol.Required("protocol", default=current.get("protocol", "tcl")): vol.In(CLIMATE_PROTOCOL_CHOICES)}
-        )
-        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
-
-
-class RoseLightSubentryFlow(RoseDeviceSubentryFlow):
-    async def async_step_user(self, user_input=None):
-        if not self._uart_choices():
-            return self.async_abort(reason="no_uart")
-        if user_input is not None and is_direct(self._get_entry()):
-            user_input = {"key": uuid4().hex, **user_input}
-        errors = {}
-        if user_input is not None:
-            if error := self._key_error(user_input[CONF_KEY]):
-                errors[CONF_KEY] = error
-            else:
-                try:
-                    self._validate_commands(user_input)
-                except ValueError:
-                    errors["base"] = "invalid_hex"
-                else:
-                    return self.async_create_entry(
-                        title=user_input[CONF_NAME],
-                        data=user_input,
-                        unique_id=f"light_{user_input[CONF_KEY]}",
-                    )
-        return self.async_show_form(
-            step_id="user",
-            data_schema=self._light_schema({}, include_key=not is_direct(self._get_entry())),
-            errors=errors,
-        )
-
-    async def async_step_reconfigure(self, user_input=None):
-        subentry = self._get_reconfigure_subentry()
-        current = dict(subentry.data)
-        errors = {}
-        if user_input is not None:
-            try:
-                self._validate_commands(user_input)
-            except ValueError:
-                errors["base"] = "invalid_hex"
-            else:
-                data = {CONF_KEY: current[CONF_KEY], **user_input}
-                return self.async_update_and_abort(
-                    self._get_entry(), subentry, title=data[CONF_NAME], data=data
-                )
-        return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=self._light_schema(current, include_key=False),
-            errors=errors,
-        )
+    def _device_types(self):
+        if self._editing:
+            return [device_kind(self._editing)]
+        if self._bus != "i2s":
+            return IO_DEVICE_TYPES[self._bus]
+        configured = {device_kind(item) for item in self._get_entry().subentries.values()}
+        return [kind for kind in IO_DEVICE_TYPES["i2s"] if kind not in configured]
 
     @staticmethod
-    def _validate_commands(config):
-        if any(not bytes.fromhex(config[key]) for key in ("on", "off")):
-            raise ValueError("Empty UART command")
+    def _radio(options, translation_key):
+        return SelectSelector(SelectSelectorConfig(
+            options=list(options), mode=SelectSelectorMode.LIST, translation_key=translation_key,
+        ))
 
-
-class RoseSensorSubentryFlow(RoseDeviceSubentryFlow):
-    def _schema(self, current: dict) -> vol.Schema:
-        current_gpio = current.get("gpio", 18)
-        return vol.Schema(
-            {
-                vol.Required(CONF_NAME, default=current.get(CONF_NAME, "DHT11")): cv.string,
-                vol.Required("model", default=current.get("model", "dht11")): vol.In(
-                    {"dht11": "DHT11"}
-                ),
-                vol.Required("gpio", default=current_gpio): vol.In(
-                    self._signal_gpio_choices(current_gpio)
-                ),
+    def _uart_choices(self):
+        entry = self._get_entry()
+        if is_direct(entry):
+            return {
+                int(port): f"UART {port} (TX GPIO {config['tx_gpio']}, RX GPIO {config['rx_gpio']})"
+                for port, config in entry.data.get(CONF_UARTS, {}).items()
             }
-        )
+        return {port: f"UART {port}" for port in uart_ids(self._hardware()) or range(3)}
 
     async def async_step_user(self, user_input=None):
+        if not self._runtime():
+            return self.async_abort(reason="cannot_connect")
+        direct = is_direct(self._get_entry())
+        buses = [bus for bus in IO_DEVICE_TYPES if direct or bus != "i2s"]
         errors = {}
         if user_input is not None:
-            key = f"{user_input['model']}_gpio{user_input['gpio']}"
-            if self._gpio_in_use(user_input["gpio"]):
-                errors["gpio"] = "pin_conflict"
-            elif error := self._key_error(key):
-                errors["base"] = error
+            self._bus = user_input["bus"]
+            if self._bus == "uart" and not self._uart_choices():
+                errors["bus"] = "no_uart"
+            elif not self._device_types():
+                errors["bus"] = "already_configured"
             else:
-                data = {CONF_KEY: key, **user_input}
-                return self.async_create_entry(
-                    title=data[CONF_NAME],
-                    data=data,
-                    unique_id=f"sensor_{key}",
-                )
+                return await self.async_step_pins()
         return self.async_show_form(
             step_id="user",
-            data_schema=self._schema({}),
+            data_schema=vol.Schema({vol.Required("bus"): self._radio(buses, "bus")}),
             errors=errors,
         )
 
-    async def async_step_reconfigure(self, user_input=None):
-        subentry = self._get_reconfigure_subentry()
-        current = dict(subentry.data)
-        errors = {}
-        if user_input is not None and self._gpio_in_use(user_input["gpio"], subentry):
-            errors["gpio"] = "pin_conflict"
-        elif user_input is not None:
-            data = {CONF_KEY: current[CONF_KEY], **user_input}
-            return self.async_update_and_abort(
-                self._get_entry(), subentry, title=data[CONF_NAME], data=data
-            )
+    def _pin_fields(self):
+        hardware = self._hardware()
+        if self._bus == "uart":
+            return {"uart_id": self._uart_choices()}
+        if self._bus == "i2s":
+            outputs = pin_choices(hardware, "output")
+            # Until the device type is chosen, either audio data direction is valid.
+            data_pins = outputs | pin_choices(hardware, "input")
+            return {"bclk_gpio": outputs, "ws_gpio": outputs, "data_gpio": data_pins}
+        choices = pin_choices(hardware, "signal")
+        if not choices and not is_direct(self._get_entry()):
+            choices = {pin: f"GPIO {pin}" for pin in range(31)}
+        return {"gpio": choices}
+
+    async def async_step_pins(self, user_input=None, error=None):
+        fields = self._pin_fields()
+        if self._bus != "uart":
+            occupied = self._occupied()
+            fields = {
+                field: {pin: label for pin, label in choices.items() if pin not in occupied}
+                for field, choices in fields.items()
+            }
+        if any(not choices for choices in fields.values()):
+            return self.async_abort(reason="no_pins")
+        if user_input is not None:
+            if any(user_input[field] not in choices for field, choices in fields.items()):
+                error = "invalid_pin"
+            elif len(set(user_input.values())) != len(user_input):
+                error = "pin_conflict"
+            else:
+                self._pins = dict(user_input)
+                return await self.async_step_device()
+        schema = {}
+        for field, choices in fields.items():
+            default = self._pins.get(field, self._current.get(field))
+            marker = vol.Required(field, default=default) if default in choices else vol.Required(field)
+            schema[marker] = vol.In(choices)
         return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=self._schema(current),
-            errors=errors,
+            step_id="pins", data_schema=vol.Schema(schema), errors={"base": error} if error else {},
         )
+
+    def _device_schema(self, types):
+        current = self._current
+        schema = {vol.Required("device_type", default=types[0]): self._radio(types, "device_type")}
+        if self._bus == "i2s":
+            return vol.Schema(schema)
+        schema[vol.Required(CONF_NAME, default=current.get(CONF_NAME, "DHT11" if self._bus == "single_wire" else ""))] = vol.All(cv.string, str.strip, vol.Length(min=1))
+        if self._bus == "infrared":
+            schema.update({
+                vol.Required("protocol", default=current.get("protocol", "tcl")): vol.In(CLIMATE_PROTOCOL_CHOICES),
+                vol.Required("temperature", default=current.get("temperature", 26)): vol.All(vol.Coerce(float), vol.Range(min=16, max=31)),
+                vol.Required("repeat", default=current.get("repeat", 1)): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+                vol.Required("repeat_gap_us", default=current.get("repeat_gap_us", 0)): vol.All(vol.Coerce(int), vol.Range(min=0, max=100000)),
+            })
+        elif self._bus == "uart":
+            for command in ("on", "off"):
+                schema[vol.Required(command, default=current.get(command, ""))] = cv.string
+        return vol.Schema(schema)
+
+    async def async_step_device(self, user_input=None):
+        types = self._device_types()
+        if not types:
+            return self.async_abort(reason="already_configured")
+        errors = {}
+        if user_input is not None:
+            kind = user_input["device_type"]
+            if kind not in types:
+                errors["device_type"] = "already_configured"
+            elif self._bus == "i2s":
+                return await self._save_audio(kind)
+            elif self._bus == "uart" and self._pins["uart_id"] not in self._uart_choices():
+                return await self.async_step_pins(error="invalid_pin")
+            elif self._bus != "uart" and self._pins["gpio"] in self._occupied():
+                return await self.async_step_pins(error="pin_conflict")
+            else:
+                if self._bus == "uart":
+                    for command in ("on", "off"):
+                        try:
+                            if not bytes.fromhex(user_input[command]):
+                                raise ValueError
+                        except ValueError:
+                            errors[command] = "invalid_hex"
+                if not errors:
+                    data = self._pins | user_input
+                    if kind == SUBENTRY_TYPE_SENSOR:
+                        data["model"] = "dht11"
+                    key = self._current[CONF_KEY] if self._editing else uuid4().hex
+                    return self._save(data[CONF_NAME], data | {CONF_KEY: key}, f"{kind}_{key}")
+        return self.async_show_form(step_id="device", data_schema=self._device_schema(types), errors=errors)
+
+    async def _save_audio(self, kind):
+        runtime = self._runtime()
+        if not runtime:
+            return self.async_abort(reason="cannot_connect")
+        microphone = kind == SUBENTRY_TYPE_MICROPHONE
+        keys = AUDIO_PINS[:3] if microphone else AUDIO_PINS[3:]
+        pins = {key: self._pins[field] for key, field in zip(keys, self._i2s_fields)}
+        if error := audio_pin_error(pins, self._hardware(), self._occupied()):
+            return await self.async_step_pins(error=error)
+        excluded_id = self._editing.subentry_id if self._editing else None
+        try:
+            await runtime["client"].configure_audio(audio_pins(self._get_entry(), excluded_id) | pins)
+        except RoseApiError:
+            return await self.async_step_pins(error="cannot_apply")
+        runtime["audio_configured"] = True
+        title = "I2S microphone" if microphone else "I2S speaker"
+        return self._save(title, pins | {"device_type": kind}, kind)
+
+    def _save(self, title, data, unique_id):
+        data = data | {"bus": self._bus}
+        if self._editing:
+            return self.async_update_and_abort(self._get_entry(), self._editing, title=title, data=data)
+        return self.async_create_entry(title=title, data=data, unique_id=unique_id)
+
+    async def async_step_reconfigure(self, user_input=None):
+        if not self._runtime():
+            return self.async_abort(reason="cannot_connect")
+        self._editing = self._get_reconfigure_subentry()
+        self._bus = self._current["bus"]
+        if self._bus == "i2s":
+            keys = AUDIO_PINS[:3] if device_kind(self._editing) == SUBENTRY_TYPE_MICROPHONE else AUDIO_PINS[3:]
+            self._pins = {field: self._current[key] for field, key in zip(self._i2s_fields, keys)}
+        return await self.async_step_pins()
 

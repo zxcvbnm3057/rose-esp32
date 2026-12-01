@@ -28,8 +28,8 @@ def test_subentries_create_distinct_device_groups(monkeypatch):
                 data={"key": "living_room", "name": "Living room AC", "protocol": "tcl"},
             ),
             "light-sub": types.SimpleNamespace(
-                subentry_type="light",
-                data={"key": "desk", "name": "Desk light"},
+                subentry_type="io",
+                data={"device_type": "light", "key": "desk", "name": "Desk light"},
             ),
             "ble-sub": types.SimpleNamespace(
                 subentry_type="ble",

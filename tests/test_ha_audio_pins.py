@@ -7,7 +7,7 @@ from types import ModuleType, SimpleNamespace
 
 def load_ports(monkeypatch):
     package = ModuleType("custom_components.rose")
-    package.__path__ = []
+    package.__path__ = [str(Path(__file__).parents[1] / "custom_components" / "rose")]
     client = ModuleType("custom_components.rose.client")
     client.RoseApiError = RuntimeError
     monkeypatch.setitem(sys.modules, package.__name__, package)
@@ -25,7 +25,7 @@ def test_audio_pins_are_scoped_and_allow_one_direction(monkeypatch):
     speaker = {"tx_bclk": 7, "tx_ws": 8, "tx_data": 9}
     entry = SimpleNamespace(subentries={
         "mic": SimpleNamespace(subentry_type="microphone", data=microphone),
-        "speaker": SimpleNamespace(subentry_type="speaker", data=speaker),
+        "speaker": SimpleNamespace(subentry_type="io", data={**speaker, "device_type": "speaker"}),
         "other": SimpleNamespace(subentry_type="sensor", data={"gpio": 10}),
     })
     assert ports.audio_pins(entry) == microphone | speaker

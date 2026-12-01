@@ -4,7 +4,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .client import RoseApiError
-from .const import DOMAIN, SUBENTRY_TYPE_SPEAKER, gateway_identifier, is_direct, scoped_id
+from .const import DOMAIN, SUBENTRY_TYPE_SPEAKER, device_kind, gateway_identifier, is_direct, scoped_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -12,7 +12,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         return
     runtime = hass.data[DOMAIN][entry.entry_id]
     for subentry_id, subentry in entry.subentries.items():
-        if subentry.subentry_type == SUBENTRY_TYPE_SPEAKER:
+        if device_kind(subentry) == SUBENTRY_TYPE_SPEAKER:
             async_add_entities([RoseSpeakerTest(runtime, entry)], config_subentry_id=subentry_id)
 
 

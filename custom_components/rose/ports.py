@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from .client import RoseApiError
+from .const import SUBENTRY_TYPE_MICROPHONE, SUBENTRY_TYPE_SPEAKER, device_kind
 
 LOGGER = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ def audio_pin_error(config, hardware, occupied):
 def audio_pins(entry, excluded=None):
     return {
         key: value for subentry_id, subentry in entry.subentries.items()
-        if subentry_id != excluded and subentry.subentry_type in ("microphone", "speaker")
+        if subentry_id != excluded and device_kind(subentry) in (SUBENTRY_TYPE_MICROPHONE, SUBENTRY_TYPE_SPEAKER)
         for key, value in subentry.data.items() if key in AUDIO_PINS
     }
 
