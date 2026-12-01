@@ -73,7 +73,7 @@ Rose 最低要求 Home Assistant 2025.3。设备配置已从旧 `entry.options` 
 - `binary_sensor.rose_platform_esp32_connection`
 - `climate.bedroom_ac`（实体 ID 由 HA 名称规则生成）
 - 客厅灯与卧室灯 `light` 实体
-- 直连 ESP32 主板只显示连接状态。BLE 子条目即使没有配对设备也会保留，其中的 BLE Controller 提供配对开关和只读 PIN；已配对设备继续单独显示在同一子条目下。
+- 直连 ESP32 自动创建主板子条目，其中只显示主板及其连接状态。BLE 子条目即使没有配对设备也会保留，其中的 BLE Controller 提供配对开关和只读 PIN；已配对设备继续单独显示在同一子条目下。
 
 配对 PIN 会作为 HA 实体状态公开给有权查看实体的用户。若使用 Recorder，在 `recorder.exclude.entities` 中加入各板的 PIN 传感器实际实体 ID，避免保存历史；关闭配对、到期或断线会清空当前 PIN。
 
@@ -124,7 +124,7 @@ Home Assistant 自身保存并随 HA 备份的内容：
 
 ## BLE 在场与用户绑定
 
-BLE 配对由 ESP32 负责。直连时开启板上的配对开关并读取 PIN；配对后 HA 自动同步板上的配对记录，离开范围只改变在场状态。在 HA 删除一个 BLE 设备会要求 ESP32 解除这条配对；板端确认后才移除。直连自动同步需要支持读取配对记录的新固件；旧 URL 条目的手动同步只维护 HA 跟踪列表，不修改 ESP32 的配对记录。
+BLE 配对由 ESP32 负责。直连时开启板上的配对开关并读取 PIN；收到配对模式关闭事件后，HA 会用 `0x56` 读取板上的配对记录。离开范围只改变在场状态。在 HA 删除一个 BLE 设备会要求 ESP32 解除这条配对；板端确认后才移除。直连自动同步需要支持读取配对记录的固件；旧 URL 条目的手动同步只维护 HA 跟踪列表，不修改 ESP32 的配对记录。
 
 每个设备在 HA 中表现为 `device_tracker`：
 

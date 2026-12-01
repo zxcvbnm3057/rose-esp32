@@ -111,6 +111,8 @@ class RoseCoordinator(DataUpdateCoordinator[dict]):
                         event.get("timeout_s", 60), self._expire_pairing,
                     )
             self.async_set_updated_data({**(self.data or {}), "ble_pairing_enabled": enabled})
+            if event_type == "ble_pairing_disabled" and hasattr(self.client, "ble_bonds"):
+                self.hass.async_create_task(self.async_request_refresh())
             return
         if event_type == "connection_change":
             connected = bool(event.get("connected"))

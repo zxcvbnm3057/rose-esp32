@@ -107,3 +107,24 @@ def test_setup_creates_sensors_only_for_selected_ble_devices(monkeypatch):
     assert additions[0][1] is None
     assert [entity._mac for entity in additions[1][0]] == ["aa:bb:cc:dd:ee:ff"]
     assert additions[1][1] == "ble-sync"
+
+
+def test_direct_connection_sensor_belongs_to_board_subentry(monkeypatch):
+    module = load_binary_sensor_module(monkeypatch)
+    entry = types.SimpleNamespace(
+        entry_id="entry", unique_id="esp", title="Living room", data={"host": "rose.local"},
+        subentries={"board-id": types.SimpleNamespace(subentry_type="board", data={})},
+    )
+    coordinator = types.SimpleNamespace(data={"connected": True})
+    hass = types.SimpleNamespace(data={"rose": {"entry": {"coordinator": coordinator}}})
+    additions = []
+
+    def add_entities(entities, *, config_subentry_id):
+        additions.extend((entity, config_subentry_id) for entity in entities)
+
+    asyncio.run(module.async_setup_entry(hass, entry, add_entities))
+
+    [(sensor, subentry_id)] = additions
+    assert subentry_id == "board-id"
+    assert sensor._attr_unique_id == "esp_rose_platform_connection"
+    assert sensor.device_info["identifiers"] == {("rose", "esp_platform")}

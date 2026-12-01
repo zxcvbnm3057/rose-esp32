@@ -231,7 +231,6 @@ static int _nvs_restore_gpio(nvs_handle_t handle)
     uint8_t count = blob[0];
     event_gpio_status_t *cfgs = (event_gpio_status_t *)(blob + 1);
     int restored = 0;
-    bool isr_installed = false;
 
     for (int i = 0; i < count; i++)
     {
@@ -286,11 +285,6 @@ static int _nvs_restore_gpio(nvs_handle_t handle)
 
         if (cfgs[i].mode == IOT_GPIO_MODE_INTERRUPT)
         {
-            if (!isr_installed)
-            {
-                gpio_install_isr_service(0);
-                isr_installed = true;
-            }
             gpio_isr_handler_add(gpio, gpio_isr_handler, (void *)(uintptr_t)gpio);
         }
 

@@ -43,6 +43,7 @@
         }
     },
     "config_subentries": {
+        "board": {"title": "ESP32 board", "entry_type": "ESP32 board"},
         "io": {
             "title": "IO device",
             "entry_type": "IO device",

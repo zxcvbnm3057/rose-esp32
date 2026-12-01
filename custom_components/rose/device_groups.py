@@ -10,6 +10,7 @@ from .const import (
     SUBENTRY_TYPE_LIGHT,
     ble_controller_device_info,
     ble_subentry,
+    board_subentry_id,
     climate_protocol_name,
     device_kind,
     gateway_identifier,
@@ -60,9 +61,27 @@ def device_group_specs(entry, ble_states: dict) -> list[dict]:
 
 def prepare_device_registry(device_registry, entry, ble_states: dict) -> None:
     """Register the platform and all subentry-owned devices."""
+    identifier = gateway_identifier(entry)
+    board_id = board_subentry_id(entry) if is_direct(entry) else None
+    if board_id is not None:
+        lookup = getattr(device_registry, "async_get_device_by_identifier", None)
+        existing = (
+            lookup(identifier, config_entry_id=entry.entry_id)
+            if lookup is not None else device_registry.async_get_device(identifiers={identifier})
+        )
+        if existing is not None:
+            if hasattr(existing, "config_subentry_id"):
+                if existing.config_subentry_id != board_id:
+                    device_registry.async_update_device(existing.id, new_config_subentry_id=board_id)
+            elif None in existing.config_entries_subentries.get(entry.entry_id, ()):
+                device_registry.async_update_device(
+                    existing.id, add_config_entry_id=entry.entry_id, add_config_subentry_id=board_id,
+                    remove_config_entry_id=entry.entry_id, remove_config_subentry_id=None,
+                )
     device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
-        identifiers={gateway_identifier(entry)},
+        **({"config_subentry_id": board_id} if board_id is not None else {}),
+        identifiers={identifier},
         name=entry.title if is_direct(entry) else "Rose Platform",
         manufacturer="Rose",
     )

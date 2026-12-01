@@ -129,6 +129,7 @@
 
 ### POST `/api/v1/gpio/{gpio}/signal/exchange`
 - **功能**：先发送波形，再采集返回波形
+- **前置条件**：GPIO 已配置为波形模式。该配置由 ESP32 保存到 NVS，重复采集时无需重新配置。
 - **可用范围**：`console`, `app`
 - **路径参数**：`gpio: int`
 - **请求体**：

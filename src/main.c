@@ -161,6 +161,14 @@ void app_main(void)
 
     init_resource_tables();
 
+    // NVS restore and signal capture share the GPIO interrupt service.
+    esp_err_t gpio_err = gpio_install_isr_service(0);
+    if (gpio_err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to install GPIO ISR service: %s", esp_err_to_name(gpio_err));
+        return;
+    }
+
     // Initialize GPIO signal queues
     gpio_signal_init();
 
@@ -187,7 +195,7 @@ void app_main(void)
     xTaskCreate(uart_rx_task, "uart_rx", 2048, NULL, 3, NULL);
     xTaskCreate(gpio_signal_tx_task, "gpio_tx", 3072, NULL, 6, NULL);
     xTaskCreate(gpio_signal_rx_task, "gpio_rx", 3072, NULL, 6, NULL);
-    xTaskCreate(ble_rssi_task, "ble_rssi", 2048, NULL, 3, NULL);
+    xTaskCreate(ble_rssi_task, "ble_rssi", 4096, NULL, 3, NULL);
 
     ESP_LOGI(TAG, "All tasks created");
 

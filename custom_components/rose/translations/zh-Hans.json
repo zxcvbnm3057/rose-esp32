@@ -45,6 +45,7 @@
         }
     },
     "config_subentries": {
+        "board": {"title": "ESP32 主板", "entry_type": "ESP32 主板"},
         "io": {
             "title": "IO 设备",
             "entry_type": "IO 设备",

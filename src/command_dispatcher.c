@@ -454,7 +454,6 @@ void handle_command(msg_frame_t *frame, uint32_t connection_id)
 
         if (cmd->mode == IOT_GPIO_MODE_INTERRUPT)
         {
-            gpio_install_isr_service(0);
             gpio_isr_handler_add(cmd->gpio, gpio_isr_handler, (void *)(uintptr_t)cmd->gpio);
         }
 

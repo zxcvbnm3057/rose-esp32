@@ -2,13 +2,16 @@
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_BLE_DEVICES, DOMAIN, SUBENTRY_TYPE_BLE, gateway_identifier, is_direct, satellite_device_info, satellite_subentry_id, scoped_id
+from .const import CONF_BLE_DEVICES, DOMAIN, SUBENTRY_TYPE_BLE, board_subentry_id, gateway_identifier, is_direct, satellite_device_info, satellite_subentry_id, scoped_id
 from .ports import audio_pins
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    async_add_entities([RoseConnectionSensor(coordinator, entry)])
+    async_add_entities(
+        [RoseConnectionSensor(coordinator, entry)],
+        config_subentry_id=board_subentry_id(entry) if is_direct(entry) else None,
+    )
     if is_direct(entry) and (satellite_id := satellite_subentry_id(entry)) and "rx_data" in audio_pins(entry):
         client = hass.data[DOMAIN][entry.entry_id]["client"]
         async_add_entities([RoseMicrophoneActive(coordinator, entry, client)], config_subentry_id=satellite_id)

@@ -320,14 +320,9 @@ void gpio_signal_tx_task(void *pvParameters)
                 if (item.do_rx)
                 {
                     exchange_capture.edges = calloc(item.rx_max_edges, sizeof(signal_edge_t));
-                    esp_err_t capture_ret = exchange_capture.edges ? gpio_install_isr_service(0) : ESP_ERR_NO_MEM;
-                    if (capture_ret == ESP_ERR_INVALID_STATE)
-                    {
-                        capture_ret = ESP_OK;
-                    }
+                    esp_err_t capture_ret = exchange_capture.edges ? gpio_set_intr_type(item.gpio, GPIO_INTR_ANYEDGE) : ESP_ERR_NO_MEM;
                     if (capture_ret == ESP_OK)
                     {
-                        gpio_set_intr_type(item.gpio, GPIO_INTR_ANYEDGE);
                         capture_ret = gpio_isr_handler_add(item.gpio, exchange_capture_isr, &exchange_capture);
                     }
                     if (capture_ret != ESP_OK)
@@ -625,7 +620,6 @@ static volatile int capture_edge_count = 0;
 static volatile int64_t capture_last_time = 0;
 static signal_edge_t *capture_edges = NULL;
 static int capture_max_edges = 0;
-static bool isr_service_installed = false;
 
 static void signal_capture_isr(void *arg)
 {
@@ -676,29 +670,19 @@ void gpio_signal_rx_task(void *pvParameters)
             capture_edge_count = 0;
             capture_last_time = esp_timer_get_time();
 
-            if (!isr_service_installed)
+            esp_err_t isr_ret = gpio_set_intr_type(item.gpio, GPIO_INTR_ANYEDGE);
+            if (isr_ret == ESP_OK)
+                isr_ret = gpio_isr_handler_add(item.gpio, signal_capture_isr, (void *)(uintptr_t)item.gpio);
+            if (isr_ret != ESP_OK)
             {
-                esp_err_t isr_ret = gpio_install_isr_service(0);
-                if (isr_ret == ESP_OK || isr_ret == ESP_ERR_INVALID_STATE)
-                {
-                    isr_service_installed = true;
-                }
-                else
-                {
-                    event_cmd_ack_t err = {item.cmd_id, 1, IOT_ERR_DRIVER};
-                    send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
-                    free(edges);
-                    capture_edges = NULL;
-                    release_rmt_rx_channel(item.rx_channel);
-                    gpio_signal_release_gpio(item.gpio);
-                    continue;
-                }
+                event_cmd_ack_t err = {item.cmd_id, 1, IOT_ERR_DRIVER};
+                send_event(EVENT_ERROR, &err, sizeof(event_cmd_ack_t));
+                free(edges);
+                capture_edges = NULL;
+                release_rmt_rx_channel(item.rx_channel);
+                gpio_signal_release_gpio(item.gpio);
+                continue;
             }
-
-            // Ensure edge interrupt is enabled for signal capture.
-            gpio_set_intr_type(item.gpio, GPIO_INTR_ANYEDGE);
-            gpio_intr_enable(item.gpio);
-            gpio_isr_handler_add(item.gpio, signal_capture_isr, (void *)(uintptr_t)item.gpio);
 
             // Wait for signal capture with timeout
             int64_t start_time = esp_timer_get_time();

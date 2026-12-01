@@ -17,6 +17,7 @@ SUBENTRY_TYPE_LIGHT = "light"
 SUBENTRY_TYPE_BLE = "ble"
 SUBENTRY_TYPE_SENSOR = "sensor"
 SUBENTRY_TYPE_IO = "io"
+SUBENTRY_TYPE_BOARD = "board"
 IO_DEVICE_TYPES = {
 	"i2s": (DEVICE_TYPE_SATELLITE,),
 	"infrared": (SUBENTRY_TYPE_CLIMATE,),
@@ -46,6 +47,10 @@ def scoped_id(entry, legacy_id: str) -> str:
 
 def gateway_identifier(entry=None) -> tuple[str, str]:
 	return DOMAIN, scoped_id(entry, "platform")
+
+
+def board_subentry_id(entry):
+	return next((key for key, item in entry.subentries.items() if item.subentry_type == SUBENTRY_TYPE_BOARD), None)
 
 
 def ble_subentry(entry):

@@ -31,6 +31,7 @@ from .const import (
     IO_DEVICE_TYPES,
     entry_platforms,
     SUBENTRY_TYPE_BLE,
+    SUBENTRY_TYPE_BOARD,
     SUBENTRY_TYPE_CLIMATE,
     SUBENTRY_TYPE_IO,
     SUBENTRY_TYPE_LIGHT,
@@ -38,6 +39,7 @@ from .const import (
     SUBENTRY_TYPE_SPEAKER,
     SUBENTRY_TYPE_SENSOR,
     ble_subentry,
+    board_subentry_id,
     device_kind,
     gateway_identifier,
     is_direct,
@@ -138,6 +140,11 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     direct = is_direct(entry)
     if direct:
+        if board_subentry_id(entry) is None:
+            hass.config_entries.async_add_subentry(entry, ConfigSubentry(
+                data=MappingProxyType({}), subentry_type=SUBENTRY_TYPE_BOARD,
+                title="ESP32", unique_id="board",
+            ))
         _ensure_ble_subentry(hass, entry)
         client = RoseDirectClient(
             entry.data[CONF_HOST], entry.data[CONF_PORT], entry.data[CONF_TOKEN],
