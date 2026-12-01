@@ -43,6 +43,7 @@
 #define CMD_BLE_START_SCAN 0x53
 #define CMD_BLE_STOP_SCAN 0x54
 #define CMD_BLE_DELETE_BOND 0x55
+#define CMD_BLE_GET_BONDS 0x56
 #define CMD_AUDIO_CONFIG 0x70       // RX BCLK/WS/DATA, TX BCLK/WS/DATA; 0xFF triple absent, empty clears
 #define CMD_AUDIO_ENABLE 0x71       // One byte (0 or 1)
 #define CMD_AUDIO_TEST_TONE 0x72    // Empty payload
@@ -573,6 +574,7 @@ void ble_rssi_task(void *pvParameters);
 void ble_enable_pairing(uint16_t cmd_id, uint32_t timeout_s);
 void ble_disable_pairing(void);
 void ble_get_in_range_devices(ble_in_range_device_t *devices, int *device_count);
+int ble_get_bonds(ble_in_range_device_t *devices, int *device_count);
 void ble_start_rssi_scan(uint32_t interval_s);
 void ble_stop_rssi_scan(void);
 int ble_delete_bond(const uint8_t device_mac[6]);

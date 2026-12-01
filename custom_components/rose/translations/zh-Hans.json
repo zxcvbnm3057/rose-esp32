@@ -51,15 +51,16 @@
             "initiate_flow": {"user": "添加 IO 设备", "reconfigure": "编辑 IO 设备"},
             "step": {
                 "user": {"title": "选择通讯协议", "data": {"bus": "通讯协议"}},
-                "pins": {"title": "配置引脚", "data": {"gpio": "GPIO", "uart_id": "UART 端口及引脚绑定", "bclk_gpio": "BCLK GPIO", "ws_gpio": "WS GPIO", "data_gpio": "数据 GPIO"}},
+                "pins": {"title": "配置引脚", "data": {"gpio": "GPIO", "uart_id": "UART 端口", "tx_gpio": "TX GPIO", "rx_gpio": "RX GPIO", "baudrate": "波特率", "data_bits": "数据位", "parity": "校验位", "stop_bits": "停止位", "rx_bclk": "麦克风 BCLK", "rx_ws": "麦克风 WS", "rx_data": "麦克风数据", "tx_bclk": "扬声器 BCLK", "tx_ws": "扬声器 WS", "tx_data": "扬声器数据"}},
                 "device": {"title": "描述设备", "data": {"device_type": "设备类型", "name": "显示名称", "protocol": "厂商协议", "temperature": "初始目标温度", "repeat": "发送次数", "repeat_gap_us": "重复间隔（微秒）", "on": "开启指令（十六进制）", "off": "关闭指令（十六进制）"}}
             },
             "error": {
-                "no_uart": "请先在 ESP32 条目中配置 UART 端口和引脚。",
+                "no_uart": "没有空闲的 UART 端口。",
+                "required_name": "请输入设备名称。",
                 "already_configured": "选定的音频设备类型已配置。",
                 "pin_conflict": "请选择互不相同且未占用的 GPIO。",
                 "invalid_pin": "请选择支持该设备类型的引脚。",
-                "cannot_apply": "ESP32 拒绝了音频配置，请检查引脚分配。",
+                "cannot_apply": "ESP32 拒绝了 IO 配置，请检查引脚分配。",
                 "invalid_hex": "请输入非空的十六进制指令。"
             },
             "abort": {"cannot_connect": "ESP32 或 Rose Platform 当前不可用。", "no_pins": "没有合适的可用引脚。", "already_configured": "此 ESP32 的音频设备类型已全部配置。", "reconfigure_successful": "IO 设备已更新。"}
@@ -172,6 +173,7 @@
             },
             "step": {
                 "user": {"title": "准备 BLE 设备", "description": "请让设备进入可发现状态，或先在 ESP32 上完成配对，然后继续选择要跟踪的设备。"},
+                "bond_sync": {"title": "刷新 ESP32 蓝牙配对记录", "description": "通过 ESP32 的 BLE 配对开关和 PIN 完成配对。Home Assistant 会自动同步配对记录，设备离开范围也会保留。继续可立即刷新。"},
                 "ble_select": {
                     "title": "选择 BLE 设备",
                     "description": "选择要跟踪的 BLE 设备。旧 Platform 条目在此只能添加设备。\n\n当前跟踪：{selected_devices}",
@@ -194,6 +196,8 @@
             },
             "abort": {
                 "cannot_connect": "ESP32 或 Rose Platform 当前不可用。",
+                "bonds_unavailable": "无法读取配对记录，请检查 ESP32 连接和固件版本。",
+                "bonds_synced": "已刷新 ESP32 配对记录。",
                 "already_configured": "BLE 设备同步已经配置。",
                 "reconfigure_successful": "BLE 设备同步成功。"
             }
@@ -234,7 +238,7 @@
     },
     "selector": {
         "bus": {"options": {"i2s": "I²S", "infrared": "红外", "uart": "UART", "single_wire": "单线 GPIO"}},
-        "device_type": {"options": {"microphone": "I²S 麦克风", "speaker": "I²S 扬声器", "climate": "空调", "light": "UART 灯", "sensor": "DHT11 温湿度传感器"}}
+        "device_type": {"options": {"satellite": "Assist 语音卫星", "microphone": "I²S 麦克风", "speaker": "I²S 扬声器", "climate": "空调", "light": "UART 灯", "sensor": "DHT11 温湿度传感器"}}
     },
     "entity": {
         "binary_sensor": {"microphone_active": {"name": "麦克风已启用"}},

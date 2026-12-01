@@ -133,6 +133,16 @@ class RoseDirectClient:
     async def ble_device_names(self):
         return {mac: mac for mac in sorted(self._known)}
 
+    async def ble_bonds(self):
+        devices = await self._call(self._client.get_ble_bonds)
+        if devices is None:
+            raise RoseApiError("ESP32 did not return its BLE bonds; check firmware version and connection")
+        return {self._mac(device["mac"]) for device in devices}
+
+    async def ble_unpair(self, mac):
+        await self._ack(self._client.commands.ble_delete_bond, bytes.fromhex(mac.replace(":", ""))[::-1])
+        self._known.discard(mac)
+
     async def websocket_messages(self):
         connected = None
         generation = None
@@ -177,6 +187,9 @@ class RoseDirectClient:
 
     async def configure_signal_gpio(self, gpio):
         await self._ack(self._client.commands.gpio_config, gpio, wire.GPIO_MODE_SIGNAL, 0, 0)
+
+    async def unbind_signal_gpio(self, gpio):
+        await self._ack(self._client.commands.port_unbind, wire.RESOURCE_GPIO, gpio, not_bound_ok=True)
 
     async def configure_audio(self, pins):
         from .ports import AUDIO_PINS

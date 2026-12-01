@@ -10,6 +10,7 @@ CONF_TOKEN = "token"
 CONF_UARTS = "uarts"
 SUBENTRY_TYPE_MICROPHONE = "microphone"
 SUBENTRY_TYPE_SPEAKER = "speaker"
+DEVICE_TYPE_SATELLITE = "satellite"
 DEFAULT_PORT = 8080
 SUBENTRY_TYPE_CLIMATE = "climate"
 SUBENTRY_TYPE_LIGHT = "light"
@@ -17,7 +18,7 @@ SUBENTRY_TYPE_BLE = "ble"
 SUBENTRY_TYPE_SENSOR = "sensor"
 SUBENTRY_TYPE_IO = "io"
 IO_DEVICE_TYPES = {
-	"i2s": (SUBENTRY_TYPE_MICROPHONE, SUBENTRY_TYPE_SPEAKER),
+	"i2s": (DEVICE_TYPE_SATELLITE,),
 	"infrared": (SUBENTRY_TYPE_CLIMATE,),
 	"uart": (SUBENTRY_TYPE_LIGHT,),
 	"single_wire": (SUBENTRY_TYPE_SENSOR,),
@@ -28,8 +29,11 @@ PLATFORMS = ["binary_sensor", "button", "climate", "device_tracker", "light", "n
 
 
 def entry_platforms(entry):
-	kinds = {device_kind(item) for item in entry.subentries.values()}
-	return [*PLATFORMS, "assist_satellite"] if is_direct(entry) and {SUBENTRY_TYPE_MICROPHONE, SUBENTRY_TYPE_SPEAKER} <= kinds else PLATFORMS
+	return [*PLATFORMS, "assist_satellite"] if is_direct(entry) and satellite_subentry_id(entry) else PLATFORMS
+
+
+def satellite_subentry_id(entry):
+	return next((key for key, item in entry.subentries.items() if device_kind(item) == DEVICE_TYPE_SATELLITE), None)
 
 
 def is_direct(entry) -> bool:
@@ -42,6 +46,15 @@ def scoped_id(entry, legacy_id: str) -> str:
 
 def gateway_identifier(entry=None) -> tuple[str, str]:
 	return DOMAIN, scoped_id(entry, "platform")
+
+
+def satellite_device_info(entry):
+	return {
+		"identifiers": {(DOMAIN, scoped_id(entry, "satellite"))},
+		"name": "Assist satellite",
+		"manufacturer": "Rose",
+		"via_device": gateway_identifier(entry),
+	}
 
 CLIMATE_PROTOCOL_NAMES = {
 	"tcl": "TCL TAC09CHSD 112-bit infrared",

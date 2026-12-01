@@ -55,9 +55,9 @@ HA OS 可通过 Samba share、Studio Code Server 或 SSH add-on 写入 `/config`
 
 1. Settings -> Devices & services -> Add integration。
 2. 搜索 `Rose`。
-3. 填写 ESP32 的 `.local`、`.lan` 或 IPv4、端口和访问令牌，再选择零个或多个 UART，分别填写引脚与串口参数。重新配置时仍可编辑端口；被 UART 灯引用的端口不可删除。
-4. 打开对应 Rose ESP32 条目，选择「添加 BLE 设备」或「添加 IO 设备」。BLE 引导会提示准备或配对，然后列出可跟踪的设备。
-5. IO 引导先单选通讯协议，再配置引脚，最后选择设备类型并填写参数。添加 UART 灯时，第二页选择已绑定 TX/RX 引脚的 UART 端口。
+3. 填写 ESP32 的 `.local`、`.lan` 或 IPv4、端口和访问令牌。
+4. 打开对应 Rose ESP32 条目，选择「添加 IO 设备」，或使用 BLE 配对开关接入蓝牙设备。
+5. IO 引导先单选通讯协议，再配置引脚，最后选择设备类型并填写参数。UART 端口、TX/RX 和串口参数均在第二页配置。
 6. 每个空调和 UART 灯都是独立 Config Subentry，可在 Rose 集成条目中直接编辑或删除。
 
 ESP32-C6 固件日志走 UART0（115200、8N1）。PlatformIO 的刷写和监视端口设为 `COM4`，应连接板上的 USB-to-UART 接口；如果 Windows 分配了其他端口，请先核对设备管理器。UART0 保留给调试，外设使用 UART1；不要复用 UART0 的 GPIO16/GPIO17。
@@ -124,7 +124,7 @@ Home Assistant 自身保存并随 HA 备份的内容：
 
 ## BLE 在场与用户绑定
 
-BLE 配对由 ESP32 负责。直连时开启板上的配对开关，读取 PIN 传感器，完成配对后在 BLE 子条目选择已看到的设备。旧 URL 条目仍使用 Platform 的名称和范围数据。
+BLE 配对由 ESP32 负责。直连时开启板上的配对开关并读取 PIN；配对后 HA 自动同步板上的配对记录，离开范围只改变在场状态。在 HA 删除一个 BLE 设备会要求 ESP32 解除这条配对；板端确认后才移除。直连自动同步需要支持读取配对记录的新固件；旧 URL 条目的手动同步只维护 HA 跟踪列表，不修改 ESP32 的配对记录。
 
 每个设备在 HA 中表现为 `device_tracker`：
 

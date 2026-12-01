@@ -274,6 +274,10 @@ class IoTAgentServer:
 
             except socket.timeout:
                 continue  # Normal — just checking self.running periodically
+            except OSError as exc:
+                if self.running and client_sock.fileno() != -1:
+                    logger.warning("Client connection closed: %s", exc)
+                break
             except Exception as e:
                 logger.error(f"Client handler error: {e}")
                 break

@@ -54,6 +54,11 @@ class RoseCoordinator(DataUpdateCoordinator[dict]):
         if not status.get("connected"):
             self._clear_pairing_pin()
             return {**status, "ble": previous, "presence_ready": False}
+        if hasattr(self.client, "ble_bonds"):
+            try:
+                status["ble_bonds"] = await self.client.ble_bonds()
+            except RoseApiError as exc:
+                LOGGER.debug("Could not synchronize ESP32 pairing records: %s", exc)
         try:
             snapshot = await self.client.ble_in_range()
         except RoseApiError:

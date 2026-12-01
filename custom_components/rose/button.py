@@ -4,16 +4,16 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .client import RoseApiError
-from .const import DOMAIN, SUBENTRY_TYPE_SPEAKER, device_kind, gateway_identifier, is_direct, scoped_id
+from .const import DOMAIN, is_direct, satellite_device_info, satellite_subentry_id, scoped_id
+from .ports import audio_pins
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     if not is_direct(entry):
         return
     runtime = hass.data[DOMAIN][entry.entry_id]
-    for subentry_id, subentry in entry.subentries.items():
-        if device_kind(subentry) == SUBENTRY_TYPE_SPEAKER:
-            async_add_entities([RoseSpeakerTest(runtime, entry)], config_subentry_id=subentry_id)
+    if (subentry_id := satellite_subentry_id(entry)) and "tx_data" in audio_pins(entry):
+        async_add_entities([RoseSpeakerTest(runtime, entry)], config_subentry_id=subentry_id)
 
 
 class RoseSpeakerTest(CoordinatorEntity, ButtonEntity):
@@ -24,7 +24,7 @@ class RoseSpeakerTest(CoordinatorEntity, ButtonEntity):
         super().__init__(runtime["coordinator"])
         self._client = runtime["client"]
         self._attr_unique_id = scoped_id(entry, "rose_speaker_test")
-        self._attr_device_info = {"identifiers": {gateway_identifier(entry)}}
+        self._attr_device_info = satellite_device_info(entry)
 
     @property
     def available(self):

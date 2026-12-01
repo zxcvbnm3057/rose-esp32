@@ -1102,11 +1102,21 @@ void handle_command(msg_frame_t *frame, uint32_t connection_id)
         break;
     }
 
+    case CMD_BLE_GET_BONDS:
     case CMD_BLE_GET_IN_RANGE:
     {
         ble_in_range_device_t devices_buffer[IN_RANGE_MAX] = {0};
         int device_count = IN_RANGE_MAX;
-        ble_get_in_range_devices(devices_buffer, &device_count);
+        if (opcode == CMD_BLE_GET_BONDS)
+        {
+            if (ble_get_bonds(devices_buffer, &device_count) != 0)
+            {
+                send_cmd_ack(cmd_id, 1, IOT_ERR_DRIVER, 0);
+                break;
+            }
+        }
+        else
+            ble_get_in_range_devices(devices_buffer, &device_count);
 
         // 构建响应
         int response_size = sizeof(event_ble_in_range_list_t) + (device_count * 7);
@@ -1148,9 +1158,11 @@ void handle_command(msg_frame_t *frame, uint32_t connection_id)
 
     case CMD_BLE_DELETE_BOND:
     {
+        if (frame->length != 1 + sizeof(cmd_ble_delete_bond_t))
+            break;
         cmd_ble_delete_bond_t *cmd = (cmd_ble_delete_bond_t *)&frame->payload[1];
         int rc = ble_delete_bond(cmd->device_mac);
-        send_cmd_ack(cmd_id, rc == 0 ? 0 : 1, rc == 0 ? 0 : IOT_ERR_NOT_FOUND, 0);
+        send_cmd_ack(cmd_id, rc == 0 ? 0 : 1, rc == 0 ? 0 : IOT_ERR_DRIVER, 0);
         break;
     }
 

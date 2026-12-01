@@ -25,12 +25,17 @@ from .const import (
     CONF_PLATFORM_URL,
     CONF_PORT,
     CONF_TOKEN,
+    CONF_UARTS,
+    DEVICE_TYPE_SATELLITE,
     DOMAIN,
     IO_DEVICE_TYPES,
     entry_platforms,
     SUBENTRY_TYPE_BLE,
     SUBENTRY_TYPE_CLIMATE,
     SUBENTRY_TYPE_IO,
+    SUBENTRY_TYPE_LIGHT,
+    SUBENTRY_TYPE_MICROPHONE,
+    SUBENTRY_TYPE_SPEAKER,
     SUBENTRY_TYPE_SENSOR,
     device_kind,
     gateway_identifier,
@@ -40,7 +45,7 @@ from .const import (
 from .coordinator import RoseCoordinator
 from .device_groups import prepare_device_registry
 from .direct_client import RoseDirectClient
-from .ports import audio_pins
+from .ports import apply_uart_changes, audio_pins, uart_bindings
 
 LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +63,27 @@ def _prepare_device_registry(hass: HomeAssistant, entry: ConfigEntry, coordinato
     prepare_device_registry(device_registry, entry, ble_states)
 
 
+def _sync_ble_bonds(hass, entry, bonds, *, remove_missing=True):
+    """Mirror a confirmed ESP32 bond snapshot; presence does not affect membership."""
+    subentry = next((item for item in entry.subentries.values() if item.subentry_type == SUBENTRY_TYPE_BLE), None)
+    previous = set(subentry.data.get(CONF_BLE_DEVICES, ())) if subentry else set()
+    if bonds == previous:
+        return
+    data = MappingProxyType({CONF_BLE_DEVICES: sorted(bonds)})
+    if subentry is None:
+        hass.config_entries.async_add_subentry(entry, ConfigSubentry(
+            data=data, subentry_type=SUBENTRY_TYPE_BLE, title="BLE devices", unique_id="ble_devices",
+        ))
+    else:
+        hass.config_entries.async_update_subentry(entry, subentry, data=data)
+    if remove_missing:
+        registry = dr.async_get(hass)
+        for mac in previous - bonds:
+            device = registry.async_get_device(identifiers={(DOMAIN, scoped_id(entry, f"ble_{mac}"))})
+            if device is not None:
+                registry.async_remove_device(device.id)
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(FRONTEND_URL, str(FRONTEND_PATH), cache_headers=False)]
@@ -69,10 +95,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.version != 1:
         return False
-    if entry.minor_version >= 2:
+    if entry.minor_version >= 3:
         return True
 
     buses = {kind: bus for bus, kinds in IO_DEVICE_TYPES.items() for kind in kinds}
+    buses.update({SUBENTRY_TYPE_MICROPHONE: "i2s", SUBENTRY_TYPE_SPEAKER: "i2s"})
     subentries = {
         subentry_id: replace(
             subentry,
@@ -81,8 +108,23 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ) if (kind := subentry.subentry_type) in buses else subentry
         for subentry_id, subentry in entry.subentries.items()
     }
-    # Replace the collection in place so HA keeps its entity/device links to the same subentry IDs.
-    hass.config_entries._async_update_entry(entry, subentries=subentries, minor_version=2)  # noqa: SLF001
+    data = dict(entry.data)
+    if is_direct(entry):
+        legacy_uarts = data.pop(CONF_UARTS, {})
+        for subentry_id, subentry in subentries.items():
+            if device_kind(subentry) == SUBENTRY_TYPE_LIGHT:
+                binding = legacy_uarts.get(str(subentry.data["uart_id"]), {})
+                subentries[subentry_id] = replace(subentry, data=MappingProxyType(binding | subentry.data))
+        audio = [(key, item) for key, item in subentries.items()
+                 if device_kind(item) in (SUBENTRY_TYPE_MICROPHONE, SUBENTRY_TYPE_SPEAKER)]
+        if audio:
+            keep_id, keep = audio[0]
+            merged = {key: value for _, item in audio for key, value in item.data.items()}
+            subentries[keep_id] = replace(keep, title="Assist satellite", unique_id=DEVICE_TYPE_SATELLITE,
+                data=MappingProxyType(merged | {"device_type": DEVICE_TYPE_SATELLITE, "bus": "i2s"}))
+            for key, _ in audio[1:]:
+                del subentries[key]
+    hass.config_entries._async_update_entry(entry, data=data, subentries=subentries, minor_version=3)  # noqa: SLF001
     return True
 
 
@@ -96,12 +138,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     else:
         client = RoseClient(async_get_clientsession(hass), entry.data[CONF_PLATFORM_URL])
     try:
+        bindings = uart_bindings(entry) if direct else {}
+        signal_gpios = set()
         if direct:
             await client.start()
             await client.identify()
+            await apply_uart_changes(client, {}, bindings)
             for subentry in entry.subentries.values():
                 if device_kind(subentry) in (SUBENTRY_TYPE_CLIMATE, SUBENTRY_TYPE_SENSOR):
-                    await client.configure_signal_gpio(int(subentry.data["gpio"]))
+                    gpio = int(subentry.data["gpio"])
+                    await client.configure_signal_gpio(gpio)
+                    signal_gpios.add(gpio)
         pins = audio_pins(entry) if direct else {}
         if pins:
             await client.configure_audio(pins)
@@ -122,6 +169,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "hardware": hardware,
         "entry": entry,
         "audio_configured": bool(pins),
+        "uart_bindings": bindings,
+        "signal_gpios": signal_gpios,
         "platforms": entry_platforms(entry),
         "climate_entities": {},
     }
@@ -180,6 +229,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         options = dict(entry.options)
         options.pop(CONF_BLE_DEVICES, None)
         hass.config_entries.async_update_entry(entry, options=options)
+    if direct and "ble_bonds" in coordinator.data:
+        _sync_ble_bonds(hass, entry, coordinator.data["ble_bonds"])
     _prepare_device_registry(hass, entry, coordinator)
     if direct and not pins:
         registry = er.async_get(hass)
@@ -187,6 +238,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if entity_id is not None:
             registry.async_remove(entity_id)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    if direct:
+        def sync_bonds():
+            if "ble_bonds" in coordinator.data:
+                _sync_ble_bonds(hass, entry, coordinator.data["ble_bonds"])
+
+        entry.async_on_unload(coordinator.async_add_listener(sync_bonds))
     await hass.config_entries.async_forward_entry_setups(entry, hass.data[DOMAIN][entry.entry_id]["platforms"])
     await coordinator.async_start_websocket()
 
@@ -238,6 +295,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime = hass.data[DOMAIN].pop(entry.entry_id)
         await runtime["coordinator"].async_stop_websocket()
         if is_direct(entry):
+            if runtime["client"].audio_connected:
+                try:
+                    desired = uart_bindings(entry)
+                    await apply_uart_changes(runtime["client"], runtime["uart_bindings"],
+                                             {key: config for key, config in runtime["uart_bindings"].items() if key in desired})
+                    desired_gpios = {item.data["gpio"] for item in entry.subentries.values()
+                                     if device_kind(item) in (SUBENTRY_TYPE_CLIMATE, SUBENTRY_TYPE_SENSOR)}
+                    for gpio in runtime["signal_gpios"] - desired_gpios:
+                        await runtime["client"].unbind_signal_gpio(gpio)
+                except RoseApiError:
+                    LOGGER.warning("ESP32 did not confirm release of removed IO resources")
             if runtime["audio_configured"] and runtime["client"].audio_connected:
                 try:
                     await runtime["client"].configure_audio({})
@@ -257,6 +325,25 @@ async def async_remove_config_entry_device(
         for domain, identifier in device_entry.identifiers
         if domain == DOMAIN
     }
+    if is_direct(entry):
+        prefix = scoped_id(entry, "ble_")
+        if len(rose_identifiers) != 1 or not (identifier := next(iter(rose_identifiers))).startswith(prefix):
+            return False
+        runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+        if not runtime or not runtime["client"].audio_connected:
+            return False
+        mac = identifier.removeprefix(prefix)
+        try:
+            await runtime["client"].ble_unpair(mac)
+        except RoseApiError as exc:
+            raise HomeAssistantError(f"ESP32 did not confirm removing the BLE bond for {mac}") from exc
+        coordinator = runtime["coordinator"]
+        if "ble_bonds" in coordinator.data:
+            coordinator.data = {**coordinator.data, "ble_bonds": coordinator.data["ble_bonds"] - {mac}}
+        tracked = {peer for item in entry.subentries.values() if item.subentry_type == SUBENTRY_TYPE_BLE
+                   for peer in item.data.get(CONF_BLE_DEVICES, [])}
+        _sync_ble_bonds(hass, entry, tracked - {mac}, remove_missing=False)
+        return True
     managed_identifiers = {gateway_identifier(entry)}
     managed_identifiers.update(
         (DOMAIN, scoped_id(entry, identifier))

@@ -181,6 +181,9 @@ class CommandDispatcher:
         cmd = CmdBleGetInRange()
         return self._send_command(CMD_BLE_GET_IN_RANGE, cmd.to_bytes())
 
+    def ble_get_bonds(self) -> Optional[int]:
+        return self._send_command(CMD_BLE_GET_BONDS, b"")
+
     def ble_start_scan(self, interval_s: int = 5) -> Optional[int]:
         """Start BLE RSSI scan."""
         cmd = CmdBleStartScan(interval_s)

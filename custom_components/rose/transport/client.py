@@ -433,12 +433,18 @@ class IoTAgentClient:
 
     def get_ble_in_range(self) -> Optional[List[dict]]:
         """Get BLE in-range device list."""
-        cmd_id = self.commands.ble_get_in_range()
+        return self._get_ble_peers(self.commands.ble_get_in_range)
+
+    def get_ble_bonds(self) -> Optional[List[dict]]:
+        return self._get_ble_peers(self.commands.ble_get_bonds)
+
+    def _get_ble_peers(self, command) -> Optional[List[dict]]:
+        cmd_id = command()
         if cmd_id is None:
             return None
         # Correlate by cmd_id (the in-range list event echoes the command id).
         response = self.events.wait_for_response_of_type(cmd_id, (EventBleInRangeList,), timeout=2.0)
-        if isinstance(response, EventBleInRangeList):
+        if isinstance(response, EventBleInRangeList) and response.device_count == len(response.devices):
             return [{'mac': mac, 'rssi': rssi} for mac, rssi in response.devices]
         return None
 

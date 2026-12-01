@@ -15,6 +15,8 @@ from .const import (
     configured_subentries,
     gateway_identifier,
     is_direct,
+    satellite_device_info,
+    satellite_subentry_id,
     scoped_id,
 )
 
@@ -42,8 +44,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
     if is_direct(entry):
         async_add_entities([RosePairingSwitch(runtime["coordinator"], entry)])
-        if pins := audio_pins(entry):
-            async_add_entities([RoseAudioSwitch(runtime, entry, pins)])
+        if (subentry_id := satellite_subentry_id(entry)) and (pins := audio_pins(entry)):
+            async_add_entities([RoseAudioSwitch(runtime, entry, pins)], config_subentry_id=subentry_id)
     for subentry_id, key, config in configured_subentries(entry, SUBENTRY_TYPE_CLIMATE):
         async_add_entities(
             [
@@ -123,7 +125,7 @@ class RoseAudioSwitch(CoordinatorEntity, SwitchEntity):
         self._client = runtime["client"]
         self._pins = pins
         self._attr_unique_id = scoped_id(entry, "rose_audio_enabled")
-        self._attr_device_info = {"identifiers": {gateway_identifier(entry)}}
+        self._attr_device_info = satellite_device_info(entry)
 
     @property
     def available(self):

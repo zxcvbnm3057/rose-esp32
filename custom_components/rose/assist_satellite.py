@@ -16,7 +16,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .client import RoseApiError
-from .const import DOMAIN, gateway_identifier, scoped_id
+from .const import DOMAIN, satellite_device_info, satellite_subentry_id, scoped_id
+from .ports import AUDIO_PINS, audio_pins
 
 LOGGER = logging.getLogger(__name__)
 CAPTURE_FRAME = 320
@@ -45,7 +46,7 @@ def playback_pcm(data: bytes) -> bytes:
 
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([RoseSatellite(entry, runtime)])
+    async_add_entities([RoseSatellite(entry, runtime)], config_subentry_id=satellite_subentry_id(entry))
 
 
 class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
@@ -60,14 +61,15 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         super().__init__(runtime["coordinator"])
         self._entry = entry
         self._client = runtime["client"]
+        self._runtime_complete = set(AUDIO_PINS) <= audio_pins(entry).keys()
         self._voice_task: asyncio.Task | None = None
         self._session: VoiceSession | None = None
         self._attr_unique_id = scoped_id(entry, "rose_assist_satellite")
-        self._attr_device_info = {"identifiers": {gateway_identifier(entry)}}
+        self._attr_device_info = satellite_device_info(entry)
 
     @property
     def available(self):
-        return super().available and self._client.audio_ready and self._client.audio_on
+        return super().available and self._client.audio_ready and self._client.audio_on and self._runtime_complete
 
     @callback
     def async_get_configuration(self):

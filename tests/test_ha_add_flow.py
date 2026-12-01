@@ -69,18 +69,20 @@ def make_flow(module, kind, data=None, subentries=None):
     entry = SimpleNamespace(entry_id="board", data=data or {"host": "rose.local"},
                             subentries=subentries or {}, options={})
     client = SimpleNamespace(ble_device_names=AsyncMock(return_value={"aa:bb": "Phone"}),
-                             configure_audio=AsyncMock())
+                             configure_audio=AsyncMock(), configure_uart=AsyncMock(), unbind_uart=AsyncMock(),
+                             configure_signal_gpio=AsyncMock())
     hardware = {"pins": [{"gpio": pin, "capabilities": {"input": True, "output": pin != 6, "signal": True}}
-                         for pin in (4, 5, 6, 7)]}
+                         for pin in (4, 5, 6, 7, 8, 9)], "capabilities": {"uart_count": 2}}
     flow = module.RoseConfigFlow.async_get_supported_subentry_types(entry)[kind]()
     flow.handler = (entry.entry_id, kind)
     flow.hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_known_entry=lambda _: entry),
-                                data={"rose": {"board": {"client": client, "hardware": hardware}}})
+                                data={"rose": {"board": {"client": client, "hardware": hardware,
+                                                          "uart_bindings": {}, "signal_gpios": set()}}})
     return flow, client
 
 
-def test_uart_uses_bound_pins_and_validates_device_details(rose_flow):
-    flow, _ = make_flow(rose_flow, "io", {"host": "rose.local", "uarts": {"1": {"tx_gpio": 4, "rx_gpio": 5}}})
+def test_uart_configures_pins_in_wizard_and_validates_device_details(rose_flow):
+    flow, client = make_flow(rose_flow, "io")
 
     async def run():
         protocol = await flow.async_step_user()
@@ -89,12 +91,14 @@ def test_uart_uses_bound_pins_and_validates_device_details(rose_flow):
         assert set(selector.config["options"]) == {"uart", "infrared", "i2s", "single_wire"}
         pins = await flow.async_step_user({"bus": "uart"})
         assert pins["step_id"] == "pins"
-        assert pins["data_schema"].schema["uart_id"].container == {1: "UART 1 (TX GPIO 4, RX GPIO 5)"}
-        device = await flow.async_step_pins({"uart_id": 1})
+        assert pins["data_schema"].schema["uart_id"].container == {1: "UART 1"}
+        device = await flow.async_step_pins(pins["data_schema"]({"uart_id": 1, "tx_gpio": 4, "rx_gpio": 5}))
         assert device["step_id"] == "device"
         data = device["data_schema"]({"name": "Desk", "on": "01", "off": "invalid"})
         assert (await flow.async_step_device(data))["errors"] == {"off": "invalid_hex"}
+        client.configure_uart.assert_not_awaited()
         result = await flow.async_step_device(data | {"off": "00"})
+        client.configure_uart.assert_awaited_once_with(1, tx_gpio=4, rx_gpio=5, baudrate=115200, data_bits=8, parity=0, stop_bits=1)
         assert result["data"]["uart_id"] == 1
         assert result["data"]["device_type"] == "light"
         assert result["unique_id"] == f"light_{result['data']['key']}"
@@ -102,21 +106,20 @@ def test_uart_uses_bound_pins_and_validates_device_details(rose_flow):
     asyncio.run(run())
 
 
-def test_i2s_validates_data_direction_after_device_selection(rose_flow):
+def test_i2s_creates_one_satellite_with_both_audio_directions(rose_flow):
     flow, client = make_flow(rose_flow, "io")
 
     async def run():
-        await flow.async_step_user({"bus": "i2s"})
-        device = await flow.async_step_pins({"bclk_gpio": 4, "ws_gpio": 5, "data_gpio": 6})
+        form = await flow.async_step_user({"bus": "i2s"})
+        pins = {"rx_bclk": 4, "rx_ws": 5, "rx_data": 6, "tx_bclk": 7, "tx_ws": 8, "tx_data": 9}
+        assert 6 not in form["data_schema"].schema["tx_data"].container
+        assert (await flow.async_step_pins(pins | {"tx_data": 5}))["errors"] == {"base": "pin_conflict"}
+        device = await flow.async_step_pins(pins)
         assert device["step_id"] == "device"
         client.configure_audio.assert_not_awaited()
-        invalid = await flow.async_step_device({"device_type": "speaker"})
-        assert invalid["step_id"] == "pins"
-        assert invalid["errors"] == {"base": "invalid_pin"}
-        await flow.async_step_pins({"bclk_gpio": 4, "ws_gpio": 5, "data_gpio": 6})
-        result = await flow.async_step_device({"device_type": "microphone"})
-        client.configure_audio.assert_awaited_once_with({"rx_bclk": 4, "rx_ws": 5, "rx_data": 6})
-        assert result["unique_id"] == "microphone"
+        result = await flow.async_step_device(device["data_schema"]({}))
+        client.configure_audio.assert_awaited_once_with(pins)
+        assert result["unique_id"] == "satellite"
 
     asyncio.run(run())
 
@@ -145,16 +148,32 @@ def test_reconfigure_keeps_original_device_key_and_reserves_other_pins(rose_flow
     asyncio.run(run())
 
 
-def test_ble_add_prepares_then_updates_existing_selection(rose_flow):
+def test_legacy_ble_add_still_updates_tracking_selection(rose_flow):
     existing = SimpleNamespace(subentry_id="ble", subentry_type="ble", data={"ble_devices": ["cc:dd"]})
-    flow, client = make_flow(rose_flow, "ble", subentries={"ble": existing})
+    flow, client = make_flow(rose_flow, "ble", {"platform_url": "http://rose.local"}, subentries={"ble": existing})
 
     async def run():
         assert (await flow.async_step_user())["step_id"] == "user"
         client.ble_device_names.assert_not_awaited()
         assert (await flow.async_step_user({}))["step_id"] == "ble_select"
         assert await flow.async_step_ble_select({"ble_devices": ["aa:bb"]}) == {
-            "subentry_id": "ble", "data": {"ble_devices": ["aa:bb"]},
+            "subentry_id": "ble", "data": {"ble_devices": ["cc:dd", "aa:bb"]},
         }
+
+    asyncio.run(run())
+
+
+def test_direct_ble_refresh_uses_bonds_not_discovery(rose_flow):
+    flow, client = make_flow(rose_flow, "ble")
+    coordinator = SimpleNamespace(data={}, last_update_success=True)
+    coordinator.async_refresh = AsyncMock()
+    flow._runtime()["coordinator"] = coordinator
+
+    async def run():
+        assert (await flow.async_step_user())["step_id"] == "bond_sync"
+        assert await flow.async_step_bond_sync({}) == {"reason": "bonds_unavailable"}
+        coordinator.data = {"ble_bonds": set()}
+        assert await flow.async_step_bond_sync({}) == {"reason": "bonds_synced"}
+        client.ble_device_names.assert_not_awaited()
 
     asyncio.run(run())

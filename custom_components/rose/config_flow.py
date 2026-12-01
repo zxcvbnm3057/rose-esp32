@@ -30,9 +30,9 @@ from .const import (
     CONF_PLATFORM_URL,
     CONF_PORT,
     CONF_TOKEN,
-    CONF_UARTS,
     DEFAULT_PORT,
     DOMAIN,
+    DEVICE_TYPE_SATELLITE,
     IO_DEVICE_TYPES,
     SUBENTRY_TYPE_BLE,
     SUBENTRY_TYPE_CLIMATE,
@@ -45,7 +45,7 @@ from .const import (
     is_direct,
 )
 from .direct_client import RoseDirectClient
-from .ports import AUDIO_PINS, apply_uart_changes, audio_pin_error, audio_pins, binding_error, pin_choices, uart_ids
+from .ports import AUDIO_PINS, UART_FIELDS, apply_uart_changes, audio_pin_error, audio_pins, binding_error, pin_choices, uart_bindings, uart_ids
 
 CLIMATE_PROTOCOL_CHOICES = {
     protocol: name
@@ -60,15 +60,12 @@ async def _validate_platform(hass, url: str) -> None:
 
 class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     def __init__(self) -> None:
         self._connection = {}
-        self._hardware = {}
         self._device_id = None
         self._old_entry = None
-        self._pending_uarts = {}
-        self._remaining_uarts = []
 
     @classmethod
     @callback
@@ -154,7 +151,6 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 try:
                     async with self._connected_client() as client:
                         self._device_id = await client.identify()
-                        self._hardware = await client.hardware_config()
                 except RoseApiError:
                     errors["base"] = "cannot_connect"
                 else:
@@ -163,7 +159,9 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     await self.async_set_unique_id(self._device_id)
                     if not self._old_entry:
                         self._abort_if_unique_id_configured()
-                    return await self.async_step_uart_select()
+                    if self._old_entry:
+                        return self.async_update_reload_and_abort(self._old_entry, data_updates=self._connection)
+                    return self.async_create_entry(title=self._connection[CONF_HOST], data=self._connection)
         return self.async_show_form(
             step_id=step_id,
             data_schema=vol.Schema({
@@ -175,81 +173,6 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }),
             errors=errors,
         )
-
-    def _subentry_data(self, subentry_type):
-        if self._old_entry:
-            return [s.data for s in self._old_entry.subentries.values() if device_kind(s) == subentry_type]
-        return []
-
-    async def async_step_uart_select(self, user_input=None):
-        previous = self._old_entry.data.get(CONF_UARTS, {}) if self._old_entry else {}
-        choices = {str(uart): f"UART {uart}" for uart in uart_ids(self._hardware)}
-        errors = {}
-        if user_input is not None:
-            selected = set(user_input[CONF_UARTS])
-            if any(str(config["uart_id"]) not in selected for config in self._subentry_data(SUBENTRY_TYPE_LIGHT)):
-                errors["base"] = "uart_in_use"
-            else:
-                self._pending_uarts = {}
-                self._remaining_uarts = sorted(selected)
-                return await self.async_step_uart_bind() if selected else await self._async_save_entry()
-        return self.async_show_form(
-            step_id="uart_select",
-            data_schema=vol.Schema({vol.Required(CONF_UARTS, default=list(previous)): cv.multi_select(choices)}),
-            errors=errors,
-        )
-
-    async def async_step_uart_bind(self, user_input=None):
-        if not self._remaining_uarts:
-            return await self.async_step_uart_select()
-        uart = self._remaining_uarts[0]
-        errors = {}
-        if user_input is not None:
-            reserved = {
-                int(config["gpio"])
-                for kind in (SUBENTRY_TYPE_CLIMATE, SUBENTRY_TYPE_SENSOR)
-                for config in self._subentry_data(kind)
-            }
-            if self._old_entry:
-                reserved.update(audio_pins(self._old_entry).values())
-            proposed = {**self._pending_uarts, uart: user_input}
-            if error := binding_error(proposed, self._hardware, reserved):
-                errors["base"] = error
-            else:
-                self._pending_uarts = proposed
-                self._remaining_uarts.pop(0)
-                return await self.async_step_uart_bind() if self._remaining_uarts else await self._async_save_entry()
-        old = self._old_entry.data.get(CONF_UARTS, {}).get(uart, {}) if self._old_entry else {}
-        tx_choices = pin_choices(self._hardware, "output")
-        rx_choices = pin_choices(self._hardware, "input")
-        return self.async_show_form(
-            step_id="uart_bind",
-            description_placeholders={"uart": uart},
-            data_schema=vol.Schema({
-                vol.Required("tx_gpio", default=old.get("tx_gpio", next(iter(tx_choices), -1))): vol.In(tx_choices),
-                vol.Required("rx_gpio", default=old.get("rx_gpio", next(reversed(rx_choices), -1))): vol.In(rx_choices),
-                vol.Required("baudrate", default=old.get("baudrate", 115200)): vol.All(vol.Coerce(int), vol.Range(min=300, max=5000000)),
-                vol.Required("data_bits", default=old.get("data_bits", 8)): vol.In({n: str(n) for n in range(5, 9)}),
-                vol.Required("parity", default=old.get("parity", 0)): vol.In({0: "None", 1: "Even", 2: "Odd"}),
-                vol.Required("stop_bits", default=old.get("stop_bits", 1)): vol.In({1: "1", 2: "2"}),
-            }),
-            errors=errors,
-        )
-
-    async def _async_save_entry(self):
-        previous = self._old_entry.data.get(CONF_UARTS, {}) if self._old_entry else {}
-        try:
-            async with self._connected_client() as client:
-                if await client.identify() != self._device_id:
-                    return self.async_abort(reason="wrong_device")
-                await apply_uart_changes(client, previous, self._pending_uarts)
-        except RoseApiError:
-            return self.async_abort(reason="apply_failed")
-        data = {**self._connection, CONF_UARTS: self._pending_uarts}
-        if self._old_entry:
-            return self.async_update_reload_and_abort(self._old_entry, data_updates=data)
-        return self.async_create_entry(title=self._connection[CONF_HOST], data=data)
-
 
 class RoseSubentryFlow(config_entries.ConfigSubentryFlow):
     def _get_entry(self):
@@ -284,15 +207,11 @@ class RoseBleSubentryFlow(RoseSubentryFlow):
             known_devices = {}
             errors["base"] = "cannot_connect"
 
-        direct = is_direct(entry)
         available = {
             mac: f"{name} ({mac})" if name != mac else mac
             for mac, name in known_devices.items()
-            if direct or mac not in selected
+            if mac not in selected
         }
-        if direct:
-            for mac in selected:
-                available.setdefault(mac, mac)
 
         if user_input is not None and not errors:
             added = list(user_input.get(CONF_BLE_DEVICES, []))
@@ -301,7 +220,7 @@ class RoseBleSubentryFlow(RoseSubentryFlow):
             elif not added and subentry is None and not selected:
                 errors[CONF_BLE_DEVICES] = "no_devices_selected"
             else:
-                data = {CONF_BLE_DEVICES: added if direct else [*selected, *added]}
+                data = {CONF_BLE_DEVICES: [*selected, *added]}
                 if subentry is not None:
                     return self.async_update_and_abort(entry, subentry, data=data)
                 return self.async_create_entry(title="BLE devices", data=data, unique_id="ble_devices")
@@ -314,7 +233,7 @@ class RoseBleSubentryFlow(RoseSubentryFlow):
             step_id=step,
             data_schema=vol.Schema(
                 {
-                    vol.Optional(CONF_BLE_DEVICES, default=selected if direct else []): cv.multi_select(available),
+                    vol.Optional(CONF_BLE_DEVICES, default=[]): cv.multi_select(available),
                 }
             ),
             errors=errors,
@@ -324,6 +243,8 @@ class RoseBleSubentryFlow(RoseSubentryFlow):
         )
 
     async def async_step_user(self, user_input=None):
+        if is_direct(self._get_entry()):
+            return await self.async_step_bond_sync(user_input)
         if user_input is not None:
             return await self.async_step_ble_select()
         return self.async_show_form(step_id="user", data_schema=vol.Schema({}))
@@ -332,12 +253,23 @@ class RoseBleSubentryFlow(RoseSubentryFlow):
         return await self._async_step_sync("ble_select", user_input, self._existing_subentry())
 
     async def async_step_reconfigure(self, user_input=None):
+        if is_direct(self._get_entry()):
+            return await self.async_step_bond_sync(user_input)
         return await self._async_step_sync("reconfigure", user_input, self._get_reconfigure_subentry())
+
+    async def async_step_bond_sync(self, user_input=None):
+        if user_input is not None:
+            coordinator = self._runtime().get("coordinator")
+            if coordinator is None:
+                return self.async_abort(reason="cannot_connect")
+            await coordinator.async_refresh()
+            if not coordinator.last_update_success or "ble_bonds" not in (coordinator.data or {}):
+                return self.async_abort(reason="bonds_unavailable")
+            return self.async_abort(reason="bonds_synced")
+        return self.async_show_form(step_id="bond_sync", data_schema=vol.Schema({}))
 
 
 class RoseIOFlow(RoseSubentryFlow):
-    _i2s_fields = ("bclk_gpio", "ws_gpio", "data_gpio")
-
     def __init__(self):
         self._bus = None
         self._pins = {}
@@ -357,7 +289,7 @@ class RoseIOFlow(RoseSubentryFlow):
         excluded_id = self._editing.subentry_id if self._editing else None
         return set(audio_pins(entry, excluded_id).values()) | {
             config[field]
-            for config in entry.data.get(CONF_UARTS, {}).values()
+            for port, config in uart_bindings(entry).items() if port != self._editable_uart()
             for field in ("tx_gpio", "rx_gpio")
         } | {
             subentry.data["gpio"]
@@ -371,7 +303,7 @@ class RoseIOFlow(RoseSubentryFlow):
         if self._bus != "i2s":
             return IO_DEVICE_TYPES[self._bus]
         configured = {device_kind(item) for item in self._get_entry().subentries.values()}
-        return [kind for kind in IO_DEVICE_TYPES["i2s"] if kind not in configured]
+        return [] if configured & {DEVICE_TYPE_SATELLITE, SUBENTRY_TYPE_MICROPHONE, SUBENTRY_TYPE_SPEAKER} else IO_DEVICE_TYPES["i2s"]
 
     @staticmethod
     def _radio(options, translation_key):
@@ -382,11 +314,28 @@ class RoseIOFlow(RoseSubentryFlow):
     def _uart_choices(self):
         entry = self._get_entry()
         if is_direct(entry):
-            return {
-                int(port): f"UART {port} (TX GPIO {config['tx_gpio']}, RX GPIO {config['rx_gpio']})"
-                for port, config in entry.data.get(CONF_UARTS, {}).items()
-            }
+            occupied = uart_bindings(entry).keys() - {self._editable_uart()}
+            ports = [port for port in uart_ids(self._hardware()) if port != 0 and str(port) not in occupied]
+            if self._editing and self._editable_uart() is None:
+                ports = [self._current["uart_id"]]
+            return {port: f"UART {port}" for port in ports}
         return {port: f"UART {port}" for port in uart_ids(self._hardware()) or range(3)}
+
+    def _editable_uart(self):
+        port = self._current.get("uart_id")
+        if port is not None and not any(
+            item is not self._editing and item.data.get("uart_id") == port
+            for item in self._get_entry().subentries.values()
+        ):
+            return str(port)
+        return None
+
+    def _audio_fields(self):
+        if self._editing and device_kind(self._editing) == SUBENTRY_TYPE_MICROPHONE:
+            return AUDIO_PINS[:3]
+        if self._editing and device_kind(self._editing) == SUBENTRY_TYPE_SPEAKER:
+            return AUDIO_PINS[3:]
+        return AUDIO_PINS
 
     async def async_step_user(self, user_input=None):
         if not self._runtime():
@@ -411,12 +360,12 @@ class RoseIOFlow(RoseSubentryFlow):
     def _pin_fields(self):
         hardware = self._hardware()
         if self._bus == "uart":
-            return {"uart_id": self._uart_choices()}
+            fields = {"uart_id": self._uart_choices()}
+            if is_direct(self._get_entry()) and (not self._editing or self._editable_uart() is not None):
+                fields.update(tx_gpio=pin_choices(hardware, "output"), rx_gpio=pin_choices(hardware, "input"))
+            return fields
         if self._bus == "i2s":
-            outputs = pin_choices(hardware, "output")
-            # Until the device type is chosen, either audio data direction is valid.
-            data_pins = outputs | pin_choices(hardware, "input")
-            return {"bclk_gpio": outputs, "ws_gpio": outputs, "data_gpio": data_pins}
+            return {field: pin_choices(hardware, "input" if field == "rx_data" else "output") for field in self._audio_fields()}
         choices = pin_choices(hardware, "signal")
         if not choices and not is_direct(self._get_entry()):
             choices = {pin: f"GPIO {pin}" for pin in range(31)}
@@ -424,18 +373,17 @@ class RoseIOFlow(RoseSubentryFlow):
 
     async def async_step_pins(self, user_input=None, error=None):
         fields = self._pin_fields()
-        if self._bus != "uart":
-            occupied = self._occupied()
-            fields = {
-                field: {pin: label for pin, label in choices.items() if pin not in occupied}
-                for field, choices in fields.items()
-            }
+        occupied = self._occupied()
+        fields = {
+            field: choices if field == "uart_id" else {pin: label for pin, label in choices.items() if pin not in occupied}
+            for field, choices in fields.items()
+        }
         if any(not choices for choices in fields.values()):
             return self.async_abort(reason="no_pins")
         if user_input is not None:
             if any(user_input[field] not in choices for field, choices in fields.items()):
                 error = "invalid_pin"
-            elif len(set(user_input.values())) != len(user_input):
+            elif len({user_input[field] for field in fields if field != "uart_id"}) != len(fields) - ("uart_id" in fields):
                 error = "pin_conflict"
             else:
                 self._pins = dict(user_input)
@@ -445,6 +393,14 @@ class RoseIOFlow(RoseSubentryFlow):
             default = self._pins.get(field, self._current.get(field))
             marker = vol.Required(field, default=default) if default in choices else vol.Required(field)
             schema[marker] = vol.In(choices)
+        if "tx_gpio" in fields:
+            current = dict(self._current) | self._pins
+            schema.update({
+                vol.Required("baudrate", default=current.get("baudrate", 115200)): vol.All(vol.Coerce(int), vol.Range(min=300, max=5000000)),
+                vol.Required("data_bits", default=current.get("data_bits", 8)): vol.In({n: str(n) for n in range(5, 9)}),
+                vol.Required("parity", default=current.get("parity", 0)): vol.In({0: "None", 1: "Even", 2: "Odd"}),
+                vol.Required("stop_bits", default=current.get("stop_bits", 1)): vol.In({1: "1", 2: "2"}),
+            })
         return self.async_show_form(
             step_id="pins", data_schema=vol.Schema(schema), errors={"base": error} if error else {},
         )
@@ -454,7 +410,7 @@ class RoseIOFlow(RoseSubentryFlow):
         schema = {vol.Required("device_type", default=types[0]): self._radio(types, "device_type")}
         if self._bus == "i2s":
             return vol.Schema(schema)
-        schema[vol.Required(CONF_NAME, default=current.get(CONF_NAME, "DHT11" if self._bus == "single_wire" else ""))] = vol.All(cv.string, str.strip, vol.Length(min=1))
+        schema[vol.Required(CONF_NAME, default=current.get(CONF_NAME, "DHT11" if self._bus == "single_wire" else ""))] = str
         if self._bus == "infrared":
             schema.update({
                 vol.Required("protocol", default=current.get("protocol", "tcl")): vol.In(CLIMATE_PROTOCOL_CHOICES),
@@ -478,6 +434,8 @@ class RoseIOFlow(RoseSubentryFlow):
                 errors["device_type"] = "already_configured"
             elif self._bus == "i2s":
                 return await self._save_audio(kind)
+            elif not user_input[CONF_NAME].strip():
+                errors[CONF_NAME] = "required_name"
             elif self._bus == "uart" and self._pins["uart_id"] not in self._uart_choices():
                 return await self.async_step_pins(error="invalid_pin")
             elif self._bus != "uart" and self._pins["gpio"] in self._occupied():
@@ -491,9 +449,33 @@ class RoseIOFlow(RoseSubentryFlow):
                         except ValueError:
                             errors[command] = "invalid_hex"
                 if not errors:
-                    data = self._pins | user_input
+                    data = dict(self._current) | self._pins | user_input | {CONF_NAME: user_input[CONF_NAME].strip()}
+                    if self._bus == "uart" and "tx_gpio" in self._pins:
+                        binding = {field: data[field] for field in UART_FIELDS}
+                        port = str(data["uart_id"])
+                        if error := binding_error({port: binding}, self._hardware(), self._occupied()):
+                            return await self.async_step_pins(error=error)
+                        runtime = self._runtime()
+                        if not runtime:
+                            return self.async_abort(reason="cannot_connect")
+                        previous = dict(runtime["uart_bindings"])
+                        desired = {key: config for key, config in previous.items() if key != self._editable_uart()}
+                        try:
+                            await apply_uart_changes(runtime["client"], previous, desired | {port: binding})
+                        except RoseApiError:
+                            return await self.async_step_pins(error="cannot_apply")
+                        runtime["uart_bindings"] = desired | {port: binding}
                     if kind == SUBENTRY_TYPE_SENSOR:
                         data["model"] = "dht11"
+                    if "gpio" in self._pins and is_direct(self._get_entry()):
+                        runtime = self._runtime()
+                        if not runtime:
+                            return self.async_abort(reason="cannot_connect")
+                        try:
+                            await runtime["client"].configure_signal_gpio(data["gpio"])
+                        except RoseApiError:
+                            return await self.async_step_pins(error="cannot_apply")
+                        runtime["signal_gpios"].add(data["gpio"])
                     key = self._current[CONF_KEY] if self._editing else uuid4().hex
                     return self._save(data[CONF_NAME], data | {CONF_KEY: key}, f"{kind}_{key}")
         return self.async_show_form(step_id="device", data_schema=self._device_schema(types), errors=errors)
@@ -502,9 +484,7 @@ class RoseIOFlow(RoseSubentryFlow):
         runtime = self._runtime()
         if not runtime:
             return self.async_abort(reason="cannot_connect")
-        microphone = kind == SUBENTRY_TYPE_MICROPHONE
-        keys = AUDIO_PINS[:3] if microphone else AUDIO_PINS[3:]
-        pins = {key: self._pins[field] for key, field in zip(keys, self._i2s_fields)}
+        pins = {key: self._pins[key] for key in self._audio_fields()}
         if error := audio_pin_error(pins, self._hardware(), self._occupied()):
             return await self.async_step_pins(error=error)
         excluded_id = self._editing.subentry_id if self._editing else None
@@ -513,7 +493,7 @@ class RoseIOFlow(RoseSubentryFlow):
         except RoseApiError:
             return await self.async_step_pins(error="cannot_apply")
         runtime["audio_configured"] = True
-        title = "I2S microphone" if microphone else "I2S speaker"
+        title = self._editing.title if self._editing else "Assist satellite"
         return self._save(title, pins | {"device_type": kind}, kind)
 
     def _save(self, title, data, unique_id):
@@ -527,8 +507,5 @@ class RoseIOFlow(RoseSubentryFlow):
             return self.async_abort(reason="cannot_connect")
         self._editing = self._get_reconfigure_subentry()
         self._bus = self._current["bus"]
-        if self._bus == "i2s":
-            keys = AUDIO_PINS[:3] if device_kind(self._editing) == SUBENTRY_TYPE_MICROPHONE else AUDIO_PINS[3:]
-            self._pins = {field: self._current[key] for field, key in zip(self._i2s_fields, keys)}
         return await self.async_step_pins()
 

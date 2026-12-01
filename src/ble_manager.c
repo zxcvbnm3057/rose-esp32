@@ -814,28 +814,35 @@ void ble_stop_rssi_scan(void)
     ESP_LOGI(TAG, "RSSI scan stopped");
 }
 
+int ble_get_bonds(ble_in_range_device_t *devices, int *device_count)
+{
+    ble_addr_t peers[BLE_BOND_CAPACITY];
+    int count = 0;
+    int rc = ble_store_util_bonded_peers(peers, &count, BLE_BOND_CAPACITY);
+    if (rc != 0 || count > *device_count)
+        return rc != 0 ? rc : BLE_HS_ENOMEM;
+    for (int i = 0; i < count; ++i)
+        memcpy(devices[i].device_mac, peers[i].val, 6);
+    *device_count = count;
+    return 0;
+}
+
 int ble_delete_bond(const uint8_t device_mac[6])
 {
     ble_in_range_device_t *device = device_find_by_mac(device_mac);
-    uint16_t conn_handle = device ? device->conn_handle : CONN_HANDLE_NONE;
     bool was_active = device && device->active;
-    ble_addr_t peer_addr = {.type = BLE_ADDR_PUBLIC};
-    memcpy(peer_addr.val, device_mac, sizeof(peer_addr.val));
-
-    int rc = ble_store_util_delete_peer(&peer_addr);
-    if (rc != 0)
-    {
-        peer_addr.type = BLE_ADDR_RANDOM;
-        rc = ble_store_util_delete_peer(&peer_addr);
-    }
+    ble_addr_t peers[BLE_BOND_CAPACITY];
+    int count = 0;
+    int rc = ble_store_util_bonded_peers(peers, &count, BLE_BOND_CAPACITY);
+    for (int i = 0; rc == 0 && i < count; ++i)
+        if (memcmp(peers[i].val, device_mac, 6) == 0)
+            rc = ble_unpair_with_gap_paused(&peers[i]);
     if (rc != 0)
     {
         ESP_LOGW(TAG, "Failed to delete bond; rc=%d", rc);
         return rc;
     }
 
-    if (conn_handle != CONN_HANDLE_NONE)
-        ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
     if (was_active)
     {
         event_ble_device_out_of_range_t evt = {0};
