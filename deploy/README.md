@@ -26,7 +26,7 @@ HA 的 Rose 直连条目不依赖 Console。独立 Console 则由内置 Platform
 
 脚本会在缺少前端依赖时安装依赖、构建页面，再启动本地后端。令牌未通过 `ROSE_DEVICE_TOKEN` 提供时会提示掩码输入。设备端口默认 `8080`，可用 `-DevicePort` 修改；只看页面可加 `-Offline`。浏览器打开 [Rose Console](http://127.0.0.1:8000/console/)，按 Ctrl+C 停止服务。不需要 Docker 或另开 Vite。
 
-SQLite 默认仍使用 `platform/rose_iot.db`。如需使用原部署数据库，先备份并将其复制到本机，再通过 `ROSE_DATABASE_URL` 指向副本。
+SQLite 默认固定使用 `platform/rose_iot.db`，不随启动目录变化，数据库不纳入 Git。如需使用原部署数据库，先备份并将其复制到本机，再通过 `ROSE_DATABASE_URL` 指向副本。
 
 ## 安装 Home Assistant 集成
 

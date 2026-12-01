@@ -1,10 +1,12 @@
 """SQLite database setup (async)."""
 import os
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 
-DATABASE_URL = os.environ.get("ROSE_DATABASE_URL", "sqlite+aiosqlite:///rose_iot.db")
+DATABASE_PATH = Path(__file__).resolve().parents[2] / "rose_iot.db"
+DATABASE_URL = os.environ.get("ROSE_DATABASE_URL", f"sqlite+aiosqlite:///{DATABASE_PATH.as_posix()}")
 
 engine = create_async_engine(DATABASE_URL, echo=False)
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)

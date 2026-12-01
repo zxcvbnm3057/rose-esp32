@@ -371,3 +371,6 @@ vite.config.ts.timestamp-*
 
 .conda
 rose_iot.db
+rose_iot.db-wal
+rose_iot.db-shm
+rose_iot.db-journal
