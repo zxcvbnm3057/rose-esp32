@@ -168,6 +168,8 @@ class RoseDirectClient:
                     return
                 if not_bound_ok and self._client.last_error == wire.IOT_ERR_NOT_BOUND:
                     return
+                if self._client.last_error is not None:
+                    raise RoseApiError(f"ESP32 rejected the command (error {self._client.last_error})")
             raise RoseApiError("ESP32 did not confirm the command")
 
         await self._call(send)
@@ -225,14 +227,13 @@ class RoseDirectClient:
                 if await reader.readline() != expected or generation != self._transport.generation:
                     raise RoseApiError("ESP32 live audio identity check failed")
             # Keep control commands ordered if the satellite is unloaded during startup.
+            started = True
             start_task = asyncio.create_task(self._ack(self._client.commands.audio_command, 0x77, b"\x0d"))
             try:
                 await asyncio.shield(start_task)
             except asyncio.CancelledError:
-                result, = await asyncio.gather(start_task, return_exceptions=True)
-                started = result is None
+                await asyncio.gather(start_task, return_exceptions=True)
                 raise
-            started = True
             self.audio_on = True
             yield reader, writer
         finally:
@@ -255,6 +256,9 @@ class RoseDirectClient:
 
     async def play_audio_test(self):
         await self._ack(self._client.commands.audio_command, 0x72)
+
+    async def play_audio_test_once(self):
+        await self._ack(self._client.commands.audio_command, 0x77, b"\x00")
 
     async def configure_uart(self, uart_id, baudrate, tx_gpio, rx_gpio, data_bits, parity, stop_bits):
         await self._ack(self._client.commands.uart_config, uart_id, baudrate, data_bits, parity, stop_bits, tx_gpio, rx_gpio)

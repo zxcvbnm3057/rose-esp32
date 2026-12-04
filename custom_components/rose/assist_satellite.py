@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import audioop
 from contextlib import aclosing, suppress
 import logging
+from math import log10, sin, tau
+from struct import pack
 
 from homeassistant.components import wake_word
 from homeassistant.components.assist_pipeline import async_get_pipeline
@@ -26,11 +29,16 @@ from .realtime_voice import (
     CONF_NOISE_SUPPRESSION,
     CONF_VOICE_MODEL,
     FRAME_BYTES,
+    PCM_RATE,
+    SpeakerStream,
     VoiceStreamError,
     async_voice_session,
 )
 
 LOGGER = logging.getLogger(__name__)
+MICROPHONE_TEST_SECONDS = 10
+WAKE_RETRY_SECONDS = 5
+WAKE_FAILURE_RETRY_SECONDS = 30
 
 
 class MicrophoneFrames(asyncio.Queue[tuple[bytes, int]]):
@@ -43,7 +51,8 @@ class MicrophoneFrames(asyncio.Queue[tuple[bytes, int]]):
 
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([RoseSatellite(entry, runtime)], config_subentry_id=satellite_subentry_id(entry))
+    satellite = runtime["satellite"] = RoseSatellite(entry, runtime)
+    async_add_entities([satellite], config_subentry_id=satellite_subentry_id(entry))
 
 
 class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
@@ -58,6 +67,17 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._task: asyncio.Task | None = None
         self._removing = False
         self._generation = None
+        self._speaker_test = asyncio.Lock()
+        self._live_speaker = None
+        self._runtime = runtime
+        self._manual_conversation = False
+        self._manual_requested = asyncio.Event()
+        self._opening_audio = False
+        self._work_requested = asyncio.Event()
+        self._wake_retry_at = 0.0
+        self._mic_deadline = 0.0
+        self._mic_next_update = 0.0
+        self._mic_test_timer = None
         self._model_id = entry.options.get(CONF_VOICE_MODEL)
         self._noise_suppression = entry.options.get(CONF_NOISE_SUPPRESSION, False)
         self._echo_cancellation = entry.options.get(CONF_ECHO_CANCELLATION, False)
@@ -82,6 +102,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     async def async_will_remove_from_hass(self):
         self._removing = True
+        self._end_microphone_test(notify=False)
         if self._task:
             if not self._task.cancelling():
                 self._task.cancel()
@@ -100,6 +121,9 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         generation = self._client.voice_generation
         if self._task:
             if not wanted or self._generation != generation:
+                self._manual_conversation = False
+                self._manual_requested.clear()
+                self._end_microphone_test(notify=False)
                 if not self._task.cancelling():
                     self._task.cancel()
             return
@@ -115,26 +139,147 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             if task.cancelled():
                 self._update_worker()
 
+    def _wake_detector(self):
+        pipeline = async_get_pipeline(self.hass)
+        if not pipeline.wake_word_entity:
+            return None
+        detector = wake_word.async_get_wake_word_detection_entity(self.hass, pipeline.wake_word_entity)
+        return (detector, pipeline.wake_word_id) if detector is not None and detector.available else None
+
+    def _available_detector(self):
+        if asyncio.get_running_loop().time() < self._wake_retry_at:
+            return None
+        try:
+            return self._wake_detector()
+        except HomeAssistantError as exc:
+            LOGGER.debug("Rose satellite %s cannot load the wake word configuration: %s", self.entity_id, exc)
+            return None
+
     async def _listen(self):
         last_error = None
         while True:
+            self._work_requested.clear()
+            detector = self._available_detector()
+            manual = self._manual_conversation
+            if self._speaker_test.locked() or not (detector or manual or self._mic_deadline):
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._work_requested.wait(), WAKE_RETRY_SECONDS)
+                continue
             try:
+                self._opening_audio = True
                 async with self._client.live_audio(self._entry.data[CONF_TOKEN]) as (reader, writer):
-                    self.coordinator.async_update_listeners()
                     enhancer = MicroVadSpeexEnhancer(0, 2, False) if self._noise_suppression else None
                     echo = EchoCanceller() if self._echo_cancellation else None
-                    await self._stream(reader, writer, enhancer, echo)
+                    on_playback = echo.record_playback if echo is not None else None
+                    self._live_speaker = (writer, on_playback)
+                    self._opening_audio = False
+                    self.coordinator.async_update_listeners()
+                    await self._stream(reader, writer, enhancer, echo, on_playback, detector)
             except (RoseApiError, HomeAssistantError, VoiceStreamError, OSError, EOFError, TimeoutError, ValueError) as exc:
+                if manual and self._manual_conversation:
+                    self._manual_conversation = False
+                    self._manual_requested.clear()
                 error = str(exc) or type(exc).__name__
                 if error != last_error:
                     LOGGER.warning("Rose satellite %s: %s", self.entity_id, error)
                     last_error = error
             finally:
+                self._opening_audio = False
+                self._live_speaker = None
                 self.tts_response_finished()
                 self.coordinator.async_update_listeners()
-            await asyncio.sleep(3)
+            if not self._manual_conversation or manual:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._work_requested.wait(), WAKE_RETRY_SECONDS)
 
-    async def _stream(self, reader, writer, enhancer, echo):
+    async def async_test_speaker(self):
+        self._require_audio_enabled()
+        if self.state != AssistSatelliteState.IDLE or self._speaker_test.locked():
+            raise HomeAssistantError("The ESP32 speaker is busy")
+        if self._opening_audio or self._manual_conversation:
+            raise HomeAssistantError("The ESP32 audio stream is starting")
+        async with self._speaker_test:
+            try:
+                if self._live_speaker is not None:
+                    await self._play_test_tone(*self._live_speaker)
+                else:
+                    await self._client.play_audio_test_once()
+                    # The firmware acknowledges before its 200 ms tone has finished.
+                    await asyncio.sleep(0.3)
+            except (OSError, RuntimeError, TimeoutError) as exc:
+                raise HomeAssistantError(f"ESP32 speaker test failed: {exc}") from exc
+            finally:
+                self._work_requested.set()
+
+    @staticmethod
+    async def _play_test_tone(writer, on_playback):
+        speaker = SpeakerStream(PCM_RATE)
+        samples = PCM_RATE // 5
+        speaker.push(pack(f"<{samples}h", *(
+            int(5000 * sin(tau * 1000 * i / PCM_RATE) * min(1, i / 160, (samples - 1 - i) / 160))
+            for i in range(samples)
+        )))
+        await speaker.play(writer, on_playback, queued_only=True)
+
+    async def async_test_microphone(self):
+        self._require_audio_enabled()
+        if self._mic_deadline:
+            raise HomeAssistantError("The microphone test is already running")
+        if self._manual_conversation or self.state != AssistSatelliteState.IDLE:
+            raise HomeAssistantError("Finish the current voice conversation before testing the microphone")
+        loop = asyncio.get_running_loop()
+        self._mic_deadline = loop.time() + MICROPHONE_TEST_SECONDS
+        self._mic_next_update = 0
+        self._runtime["microphone_test"] = {
+            "wake_status": "listening" if self._available_detector() else "engine_unavailable",
+        }
+        self._mic_test_timer = loop.call_later(MICROPHONE_TEST_SECONDS, self._end_microphone_test)
+        self.coordinator.async_update_listeners()
+        self._work_requested.set()
+
+    def _end_microphone_test(self, *, notify=True):
+        if self._mic_test_timer is None:
+            return
+        self._mic_test_timer.cancel()
+        self._mic_test_timer = None
+        self._mic_deadline = 0
+        test = self._runtime["microphone_test"]
+        received_audio = "level" in test
+        test.pop("level", None)
+        if not received_audio:
+            test["wake_status"] = "no_audio"
+        elif test["wake_status"] == "listening":
+            test["wake_status"] = "no_detection"
+        if notify:
+            self.coordinator.async_update_listeners()
+        self._work_requested.set()
+
+    def _update_microphone_test(self, frame):
+        now = asyncio.get_running_loop().time()
+        if not self._mic_deadline or now < self._mic_next_update:
+            return
+        peak = audioop.rms(frame, 2)
+        self._runtime["microphone_test"]["level"] = round(20 * log10(peak / 32768), 1) if peak else -90.3
+        self._mic_next_update = now + 0.2
+        self.coordinator.async_update_listeners()
+
+    def _require_audio_enabled(self):
+        if not self._client.audio_requested or not self._client.audio_ready:
+            raise HomeAssistantError("Turn on Audio and connect the ESP32 first")
+
+    async def async_start_manual_conversation(self):
+        self._require_audio_enabled()
+        if not self._model_id:
+            raise HomeAssistantError("Select a Realtime Voice model in the Rose options")
+        self._update_worker()
+        if self._manual_conversation or self.state != AssistSatelliteState.IDLE or self._speaker_test.locked():
+            raise HomeAssistantError("The ESP32 audio stream is busy")
+        self._manual_conversation = True
+        self._manual_requested.set()
+        self._end_microphone_test()
+        self._work_requested.set()
+
+    async def _stream(self, reader, writer, enhancer, echo, on_playback, detector):
         frames = MicrophoneFrames(maxsize=200)
 
         async def capture():
@@ -142,6 +287,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             while True:
                 async with asyncio.timeout(3):
                     frame = await reader.readexactly(FRAME_BYTES)
+                self._update_microphone_test(frame)
                 if echo is not None:
                     frame = echo.process_capture(frame)
                 if enhancer is not None:
@@ -152,8 +298,10 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 frames.put_nowait((frame, timestamp))
                 timestamp += 10
 
-        on_playback = echo.record_playback if echo is not None else None
-        tasks = (asyncio.create_task(capture()), asyncio.create_task(self._detect_and_relay(frames, writer, on_playback)))
+        tasks = (
+            asyncio.create_task(capture()),
+            asyncio.create_task(self._detect_and_relay(frames, writer, on_playback, detector)),
+        )
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -163,43 +311,89 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _detect_and_relay(self, microphone, writer, on_playback):
-        last_error = None
+    async def _detect_and_relay(self, microphone, writer, on_playback, detector):
+        async def detect(provider, word_id):
+            async def wake_audio():
+                async for frame in microphone:
+                    if not provider.available:
+                        raise VoiceStreamError("The preferred Assist pipeline's wake word provider is unavailable")
+                    yield frame
+
+            async with aclosing(wake_audio()) as audio:
+                return await provider.async_process_audio_stream(audio, word_id)
+
         while True:
-            pipeline = async_get_pipeline(self.hass)
-            detector = None
-            if pipeline.wake_word_entity:
-                detector = wake_word.async_get_wake_word_detection_entity(self.hass, pipeline.wake_word_entity)
-            if detector is None or not detector.available:
-                error = ("The preferred Assist pipeline's wake word provider is unavailable"
-                         if pipeline.wake_word_entity else "Set a streaming wake word in the preferred Assist pipeline")
-                if error != last_error:
-                    LOGGER.warning("Rose satellite %s: %s", self.entity_id, error)
-                    last_error = error
-                await asyncio.sleep(3)
-                continue
-            last_error = None
+            if self._manual_conversation:
+                self._manual_conversation = False
+                self._manual_requested.clear()
+                while not microphone.empty():
+                    microphone.get_nowait()
+                try:
+                    await self._conversation(microphone, writer, on_playback)
+                except VoiceStreamError as exc:
+                    LOGGER.warning("Rose satellite %s conversation failed: %s", self.entity_id, exc)
+                detector = self._available_detector()
+            if detector is None and not self._mic_deadline:
+                return
             while not microphone.empty():
                 microphone.get_nowait()
-            result = await detector.async_process_audio_stream(microphone, pipeline.wake_word_id)
-            if result is None:
-                raise VoiceStreamError("The wake word provider stopped listening")
+            if detector is None:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._manual_requested.wait(), max(0, self._mic_deadline - asyncio.get_running_loop().time()))
+                continue
+            wake_task = asyncio.create_task(detect(*detector))
+            manual_task = asyncio.create_task(self._manual_requested.wait())
+            try:
+                await asyncio.wait((wake_task, manual_task), return_when=asyncio.FIRST_COMPLETED)
+                if self._manual_conversation:
+                    continue
+                result = wake_task.result()
+                if result is None:
+                    raise VoiceStreamError("The wake word provider stopped listening")
+            except (HomeAssistantError, OSError, TimeoutError, VoiceStreamError) as exc:
+                self._wake_retry_at = asyncio.get_running_loop().time() + WAKE_FAILURE_RETRY_SECONDS
+                if not self._mic_deadline:
+                    raise
+                self._runtime["microphone_test"]["wake_status"] = "engine_unavailable"
+                self.coordinator.async_update_listeners()
+                LOGGER.debug("Wake word test stopped for %s: %s", self.entity_id, exc)
+                detector = None
+                continue
+            finally:
+                wake_task.cancel()
+                manual_task.cancel()
+                await asyncio.gather(wake_task, manual_task, return_exceptions=True)
+            if self._manual_conversation:
+                continue
+            if self._mic_deadline:
+                test = self._runtime["microphone_test"]
+                test["wake_status"] = "detected"
+                test["wake_word"] = result.wake_word_phrase or result.wake_word_id
+                test["wake_count"] = test.get("wake_count", 0) + 1
+                self.coordinator.async_update_listeners()
+                continue
+            if self._speaker_test.locked():
+                continue
             if not self._model_id:
                 LOGGER.warning("Rose satellite %s detected a wake word without a configured Realtime Voice model", self.entity_id)
                 continue
 
-            async def command_audio():
-                for frame, _ in result.queued_audio or ():
-                    yield frame
-                async for frame, _ in microphone:
-                    yield frame
-
-            self._set_state(AssistSatelliteState.LISTENING)
             try:
-                async with aclosing(command_audio()) as command:
-                    await async_voice_session(self.hass, self._model_id, command, writer, on_playback=on_playback)
+                await self._conversation(microphone, writer, on_playback, result.queued_audio or ())
             except VoiceStreamError as exc:
                 LOGGER.warning("Rose satellite %s conversation failed: %s", self.entity_id, exc)
                 await asyncio.sleep(1)
-            finally:
-                self.tts_response_finished()
+
+    async def _conversation(self, microphone, writer, on_playback, queued=()):
+        async def command_audio():
+            for frame, _ in queued:
+                yield frame
+            async for frame, _ in microphone:
+                yield frame
+
+        self._set_state(AssistSatelliteState.LISTENING)
+        try:
+            async with aclosing(command_audio()) as command:
+                await async_voice_session(self.hass, self._model_id, command, writer, on_playback=on_playback)
+        finally:
+            self.tts_response_finished()

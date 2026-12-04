@@ -246,9 +246,11 @@
     },
     "entity": {
         "binary_sensor": {"microphone_active": {"name": "Microphone active"}},
-        "button": {"speaker_test": {"name": "Test speaker"}},
+        "button": {"speaker_test": {"name": "Test speaker"}, "microphone_test": {"name": "Test microphone"}, "start_voice_conversation": {"name": "Start voice conversation"}},
         "switch": {"ble_pairing": {"name": "BLE pairing"}, "audio_enabled": {"name": "Audio"}},
         "sensor": {
+            "microphone_level": {"name": "Microphone level"},
+            "wake_word_test": {"name": "Wake word test", "state": {"idle": "Idle", "listening": "Listening", "detected": "Wake word detected", "engine_unavailable": "Wake word engine unavailable", "no_detection": "No wake word detected", "no_audio": "No microphone audio received"}},
             "ble_pairing_pin": {"name": "BLE pairing PIN"},
             "ble_rssi": {"name": "BLE signal strength"},
             "temperature": {

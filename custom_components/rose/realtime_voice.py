@@ -100,8 +100,11 @@ class SpeakerStream:
         self._enqueue(None)
         await self._drained.wait()
 
-    async def play(self, writer, on_playback: Callable[[bytes], None] | None = None):
-        while (frame := await self._frames.get()) is not None:
+    async def play(self, writer, on_playback: Callable[[bytes], None] | None = None, *, queued_only=False):
+        while not queued_only or not self._frames.empty():
+            frame = await self._frames.get()
+            if frame is None:
+                break
             writer.write(frame)
             if on_playback is not None:
                 on_playback(frame)

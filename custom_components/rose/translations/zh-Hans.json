@@ -248,9 +248,11 @@
     },
     "entity": {
         "binary_sensor": {"microphone_active": {"name": "麦克风已启用"}},
-        "button": {"speaker_test": {"name": "测试扬声器"}},
+        "button": {"speaker_test": {"name": "测试扬声器"}, "microphone_test": {"name": "测试麦克风"}, "start_voice_conversation": {"name": "开始语音对话"}},
         "switch": {"ble_pairing": {"name": "BLE 配对"}, "audio_enabled": {"name": "音频"}},
         "sensor": {
+            "microphone_level": {"name": "麦克风音量"},
+            "wake_word_test": {"name": "唤醒词测试", "state": {"idle": "空闲", "listening": "正在监听", "detected": "已识别唤醒词", "engine_unavailable": "唤醒词引擎不可用", "no_detection": "未识别到唤醒词", "no_audio": "未收到麦克风音频"}},
             "ble_pairing_pin": {"name": "BLE 配对 PIN"},
             "ble_rssi": {"name": "BLE 信号强度"},
             "temperature": {

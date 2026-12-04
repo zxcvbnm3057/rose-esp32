@@ -5,7 +5,7 @@ from datetime import timedelta
 import logging
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import PERCENTAGE, UnitOfTemperature
+from homeassistant.const import EntityCategory, PERCENTAGE, UnitOfTemperature
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 from .client import RoseApiError
@@ -13,7 +13,9 @@ from .binary_sensor import RoseBleOnlineSensor
 from .const import (
     CONF_BLE_DEVICES, DOMAIN, SUBENTRY_TYPE_BLE, SUBENTRY_TYPE_SENSOR, configured_subentries,
     ble_controller_device_info, ble_subentry, gateway_identifier, is_direct, scoped_id,
+    satellite_device_info, satellite_subentry_id,
 )
+from .ports import AUDIO_PINS, audio_pins
 from .protocols.dht11 import DHT11_START_SIGNAL, Dht11DecodeError, decode_dht11_signal
 
 LOGGER = logging.getLogger(__name__)
@@ -22,6 +24,11 @@ LOGGER = logging.getLogger(__name__)
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = hass.data[DOMAIN][entry.entry_id]
     if is_direct(entry):
+        if (satellite_id := satellite_subentry_id(entry)) and set(AUDIO_PINS) <= audio_pins(entry).keys():
+            async_add_entities(
+                [RoseAudioDiagnostic(runtime, entry, key) for key in ("microphone_level", "wake_word_test")],
+                config_subentry_id=satellite_id,
+            )
         async_add_entities(
             [RosePairingPin(runtime["coordinator"], entry)],
             config_subentry_id=ble_subentry(entry).subentry_id,
@@ -48,6 +55,37 @@ async def async_setup_entry(hass, entry, async_add_entities):
             coordinator.async_request_refresh(),
             f"Refresh Rose DHT11 GPIO {config['gpio']}",
         )
+
+
+class RoseAudioDiagnostic(CoordinatorEntity, SensorEntity):
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, runtime, entry, key):
+        super().__init__(runtime["coordinator"])
+        self._runtime = runtime
+        self._attr_translation_key = key
+        self._attr_unique_id = scoped_id(entry, f"rose_{key}")
+        self._attr_device_info = satellite_device_info(entry)
+        if key == "microphone_level":
+            self._attr_native_unit_of_measurement = "dBFS"
+        else:
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = ["idle", "listening", "detected", "engine_unavailable", "no_detection", "no_audio"]
+
+    @property
+    def native_value(self):
+        test = self._runtime.get("microphone_test", {})
+        if self.translation_key == "microphone_level":
+            return test.get("level")
+        return test.get("wake_status", "idle")
+
+    @property
+    def extra_state_attributes(self):
+        if self.translation_key != "wake_word_test":
+            return None
+        test = self._runtime.get("microphone_test", {})
+        return {key: test[key] for key in ("wake_word", "wake_count") if key in test}
 
 
 class RoseDht11Coordinator(DataUpdateCoordinator[dict[str, float]]):

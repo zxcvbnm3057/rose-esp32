@@ -1,10 +1,13 @@
 """Exercise the local Realtime Voice wire exchange without a cloud provider."""
 
 import asyncio
+from contextlib import asynccontextmanager
+import importlib
 import importlib.util
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock
 
 from aiohttp import ClientSession, web
 import numpy as np
@@ -84,6 +87,231 @@ def test_selected_model_receives_pcm_and_playback_finishes_before_ack(voice):
         assert played[1] == b"\x04\x00" * 7 + b"\0\0" * 153
         assert all(len(frame) == 320 for frame in played)
         assert references == played
+
+    asyncio.run(run())
+
+
+def test_play_queued_test_tone_finishes_without_a_session_end(voice):
+    async def run():
+        frames = []
+        references = []
+
+        async def drain():
+            pass
+
+        speaker = voice.SpeakerStream(16000)
+        tone = b"\x05\0" * 320
+        speaker.push(tone)
+        writer = SimpleNamespace(write=frames.append, drain=drain)
+        await asyncio.wait_for(speaker.play(writer, references.append, queued_only=True), 1)
+        assert frames == references == [tone[:320], tone[320:]]
+
+    asyncio.run(run())
+
+
+@pytest.fixture
+def satellite_module(voice, monkeypatch):
+    def stub(name, **attributes):
+        module = ModuleType(name)
+        vars(module).update(attributes)
+        monkeypatch.setitem(sys.modules, name, module)
+
+    class CoordinatorEntity:
+        pass
+
+    class AssistSatelliteEntity:
+        pass
+
+    stub("homeassistant.components", wake_word=None)
+    stub("homeassistant.components.assist_pipeline", async_get_pipeline=None)
+    stub("homeassistant.components.assist_pipeline.audio_enhancer", MicroVadSpeexEnhancer=None)
+    stub("homeassistant.components.assist_satellite", AssistSatelliteConfiguration=None,
+         AssistSatelliteEntity=AssistSatelliteEntity)
+    stub("homeassistant.components.assist_satellite.entity", AssistSatelliteState=SimpleNamespace(IDLE="idle"))
+    stub("homeassistant.core", callback=lambda function: function)
+    stub("homeassistant.exceptions", HomeAssistantError=RuntimeError)
+    stub("homeassistant.helpers.update_coordinator", CoordinatorEntity=CoordinatorEntity)
+    package = "custom_components.rose_audio_test"
+    root = Path(__file__).parents[1] / "custom_components" / "rose"
+    stub(package, __path__=[str(root)])
+    stub(f"{package}.client", RoseApiError=RuntimeError)
+    monkeypatch.setitem(sys.modules, f"{package}.realtime_voice", voice)
+    spec = importlib.util.spec_from_file_location(f"{package}.assist_satellite", root / "assist_satellite.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def make_satellite(module):
+    satellite = object.__new__(module.RoseSatellite)
+    satellite._client = SimpleNamespace(audio_requested=True, audio_ready=True, voice_generation=1)
+    satellite._generation = 1
+    satellite._runtime = {}
+    satellite.coordinator = SimpleNamespace(async_update_listeners=lambda: None)
+    satellite._mic_deadline = 0
+    satellite._wake_retry_at = 0
+    satellite._mic_test_timer = None
+    satellite._work_requested = asyncio.Event()
+    satellite._speaker_test = asyncio.Lock()
+    satellite._manual_conversation = False
+    satellite._manual_requested = asyncio.Event()
+    satellite.state = "idle"
+    return satellite
+
+
+def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module):
+    module = satellite_module
+
+    async def run():
+        satellite = make_satellite(module)
+        provider_ready = asyncio.Event()
+
+        async def detect(microphone, word_id):
+            assert word_id == "jarvis"
+            provider_ready.set()
+            frame, _ = await anext(microphone)
+            assert frame == pcm
+            return SimpleNamespace(wake_word_phrase="Hey Jarvis", wake_word_id=word_id)
+
+        detector = (SimpleNamespace(available=True, async_process_audio_stream=detect), "jarvis")
+        satellite._available_detector = lambda: detector
+        reader = asyncio.StreamReader()
+        pcm = b"\x00\x40" * 160
+        await satellite.async_test_microphone()
+        stream = asyncio.create_task(satellite._stream(reader, None, None, None, None, detector))
+        try:
+            await asyncio.wait_for(provider_ready.wait(), 1)
+            provider_ready.clear()
+            reader.feed_data(pcm)
+            await asyncio.wait_for(provider_ready.wait(), 1)
+            assert satellite._runtime["microphone_test"] == {
+                "level": -6.0, "wake_status": "detected", "wake_word": "Hey Jarvis", "wake_count": 1,
+            }
+        finally:
+            satellite._end_microphone_test()
+            stream.cancel()
+            await asyncio.gather(stream, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_manual_conversation_opens_audio_only_for_the_session(satellite_module):
+    async def run():
+        satellite = make_satellite(satellite_module)
+        satellite._available_detector = lambda: None
+        satellite._update_worker = lambda: None
+        satellite._manual_conversation = satellite._opening_audio = False
+        satellite._live_speaker = None
+        satellite._model_id = "kitchen"
+        satellite._noise_suppression = satellite._echo_cancellation = False
+        satellite.entity_id = "assist_satellite.kitchen"
+        satellite._entry = SimpleNamespace(data={satellite_module.CONF_TOKEN: "local-test-token"})
+        satellite.tts_response_finished = lambda: None
+        events = []
+        closed = asyncio.Event()
+
+        @asynccontextmanager
+        async def live_audio(_token):
+            events.append("open")
+            reader = asyncio.StreamReader()
+            try:
+                yield reader, None
+            finally:
+                events.append("close")
+                closed.set()
+
+        async def conversation(microphone, _writer, _on_playback):
+            events.append("conversation")
+
+        satellite._client.live_audio = live_audio
+        satellite._conversation = conversation
+        worker = asyncio.create_task(satellite._listen())
+        try:
+            await asyncio.sleep(0)
+            assert events == []
+            await satellite.async_start_manual_conversation()
+            await asyncio.wait_for(closed.wait(), 1)
+            assert events == ["open", "conversation", "close"]
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_manual_conversation_interrupts_and_resumes_standby(satellite_module):
+    async def run():
+        satellite = make_satellite(satellite_module)
+        satellite._update_worker = lambda: None
+        satellite._model_id = "kitchen"
+        started = asyncio.Queue()
+        cancelled = asyncio.Event()
+        called = asyncio.Event()
+        microphone = satellite_module.MicrophoneFrames()
+        writer = object()
+
+        async def detect(_audio, _word_id):
+            started.put_nowait(None)
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        detector = (SimpleNamespace(available=True, async_process_audio_stream=detect), "jarvis")
+        satellite._available_detector = lambda: detector
+
+        async def conversation(audio, speaker, _on_playback):
+            assert cancelled.is_set()
+            assert audio is microphone and speaker is writer
+            called.set()
+
+        satellite._conversation = conversation
+        router = asyncio.create_task(satellite._detect_and_relay(microphone, writer, None, detector))
+        try:
+            await asyncio.wait_for(started.get(), 1)
+            await satellite.async_start_manual_conversation()
+            await asyncio.wait_for(called.wait(), 1)
+            await asyncio.wait_for(started.get(), 1)
+        finally:
+            router.cancel()
+            await asyncio.gather(router, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("start_fails", [False, True])
+def test_live_audio_sends_board_stop_before_closing(satellite_module, monkeypatch, start_fails):
+    module = importlib.import_module(f"{satellite_module.__package__}.direct_client")
+
+    async def run():
+        events = []
+        client = object.__new__(module.RoseDirectClient)
+        client._transport = SimpleNamespace(host="esp32.local", port=8080, device_id="abc",
+                                            generation=1, is_connected=lambda: True)
+        client.audio_generation = 1
+        client._client = SimpleNamespace(commands=SimpleNamespace(audio_command=object()))
+
+        async def ack(_command, opcode, payload):
+            events.append((opcode, payload))
+            if start_fails and payload == b"\x0d":
+                raise module.RoseApiError("Start acknowledgement timed out")
+
+        client._ack = ack
+        reader = SimpleNamespace(readline=AsyncMock(return_value=b"ROSE/AUDIO/1 abc\n"))
+        writer = SimpleNamespace(write=lambda _: None, drain=AsyncMock(),
+                                 get_extra_info=lambda _: SimpleNamespace(setsockopt=lambda *_: None),
+                                 close=lambda: events.append("socket closed"))
+        monkeypatch.setattr(module.asyncio, "open_connection", AsyncMock(return_value=(reader, writer)))
+
+        if start_fails:
+            with pytest.raises(module.RoseApiError, match="acknowledgement"):
+                async with client.live_audio("local-test-token"):
+                    pytest.fail("An unacknowledged stream cannot be used")
+        else:
+            async with client.live_audio("local-test-token"):
+                assert client.audio_on
+        assert events == [(0x77, b"\x0d"), (0x77, b"\x0e"), "socket closed"]
+        assert not client.audio_on
 
     asyncio.run(run())
 
