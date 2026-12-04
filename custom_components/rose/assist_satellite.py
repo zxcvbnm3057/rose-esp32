@@ -9,7 +9,7 @@ from math import log10, sin, tau
 from struct import pack
 
 from homeassistant.components import wake_word
-from homeassistant.components.assist_pipeline import async_get_pipeline
+from homeassistant.components.assist_pipeline import PipelineEvent, async_get_pipeline
 from homeassistant.components.assist_pipeline.audio_enhancer import MicroVadSpeexEnhancer
 from homeassistant.components.assist_satellite import (
     AssistSatelliteConfiguration,
@@ -96,6 +96,10 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
     async def async_set_configuration(self, config):
         if config.active_wake_words:
             raise HomeAssistantError("Configure the streaming wake word in the preferred Assist pipeline")
+
+    @callback
+    def on_pipeline_event(self, event: PipelineEvent) -> None:
+        """Rose manages conversation state through its Realtime Voice session."""
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

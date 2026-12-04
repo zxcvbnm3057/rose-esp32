@@ -1,6 +1,7 @@
 """Exercise the local Realtime Voice wire exchange without a cloud provider."""
 
 import asyncio
+from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 import importlib
 import importlib.util
@@ -124,13 +125,21 @@ def satellite_module(voice, monkeypatch):
         monkeypatch.setitem(sys.modules, name, module)
 
     class CoordinatorEntity:
-        pass
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
 
-    class AssistSatelliteEntity:
-        pass
+    class AssistSatelliteEntity(ABC):
+        @abstractmethod
+        def on_pipeline_event(self, event): ...
+
+        @abstractmethod
+        def async_get_configuration(self): ...
+
+        @abstractmethod
+        async def async_set_configuration(self, config): ...
 
     stub("homeassistant.components", wake_word=None)
-    stub("homeassistant.components.assist_pipeline", async_get_pipeline=None)
+    stub("homeassistant.components.assist_pipeline", PipelineEvent=object, async_get_pipeline=None)
     stub("homeassistant.components.assist_pipeline.audio_enhancer", MicroVadSpeexEnhancer=lambda *_: SimpleNamespace(
         enhance_chunk=lambda *_: SimpleNamespace(speech_probability=1.0),
     ))
@@ -149,6 +158,24 @@ def satellite_module(voice, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_setup_registers_concrete_satellite(satellite_module):
+    module = satellite_module
+    entry = SimpleNamespace(
+        entry_id="rose-entry", unique_id="esp32", data={"host": "esp32.local"}, options={},
+        subentries={"audio": SimpleNamespace(subentry_type="io", data={"device_type": "satellite"})},
+    )
+    runtime = {"coordinator": object(), "client": object()}
+    hass = SimpleNamespace(data={module.DOMAIN: {entry.entry_id: runtime}})
+    registered = []
+
+    def add_entities(entities, *, config_subentry_id):
+        registered.append((entities, config_subentry_id))
+
+    asyncio.run(module.async_setup_entry(hass, entry, add_entities))
+
+    assert registered == [([runtime["satellite"]], "audio")]
 
 
 def make_satellite(module):
