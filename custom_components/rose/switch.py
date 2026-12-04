@@ -1,9 +1,13 @@
 """Extended TCL air-conditioner switches for Rose."""
 from __future__ import annotations
 
+import logging
+
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.components.climate.const import HVACMode
+from homeassistant.const import STATE_OFF
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .client import RoseApiError
@@ -21,6 +25,8 @@ from .const import (
     satellite_subentry_id,
     scoped_id,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 CLIMATE_CAPABILITIES = {
     "tcl": {"econo", "health", "turbo", "light", "aux_heat"},
@@ -121,7 +127,7 @@ class RoseClimateSwitch(SwitchEntity):
         await self._set(False)
 
 
-class RoseAudioSwitch(CoordinatorEntity, SwitchEntity):
+class RoseAudioSwitch(CoordinatorEntity, SwitchEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "audio_enabled"
 
@@ -138,9 +144,24 @@ class RoseAudioSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def is_on(self):
+        if self._client.uses_live_audio:
+            return self._client.audio_requested
         return self._client.audio_ready and self._client.audio_on
 
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is None or last_state.state != STATE_OFF:
+            try:
+                await self._set_audio(True)
+            except HomeAssistantError as exc:
+                LOGGER.warning("Could not start ESP32 wake-word listening: %s", exc)
+
     async def _set_audio(self, enabled):
+        if self._client.uses_live_audio:
+            self._client.request_live_audio(enabled)
+            self.coordinator.async_update_listeners()
+            return
         try:
             if enabled and not self._client.audio_ready:
                 await self._client.configure_audio(self._pins)

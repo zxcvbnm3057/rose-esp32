@@ -1,0 +1,175 @@
+"""Client for the local Realtime Voice integration."""
+from __future__ import annotations
+
+import asyncio
+import audioop
+import json
+from collections.abc import Callable
+
+from aiohttp import ClientError, WSMsgType
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.network import NoURLAvailableError, get_url
+from yarl import URL
+
+PCM_RATE = 16000
+FRAME_BYTES = 320
+FRAME_SECONDS = 0.01
+CONF_VOICE_MODEL = "voice_model"
+CONF_NOISE_SUPPRESSION = "voice_noise_suppression"
+CONF_ECHO_CANCELLATION = "voice_echo_cancellation"
+
+
+class VoiceStreamError(RuntimeError):
+    """Realtime Voice is unavailable or rejected the session."""
+
+
+def _base_url(hass) -> URL:
+    try:
+        return URL(get_url(hass, allow_external=False, allow_cloud=False))
+    except NoURLAvailableError as exc:
+        raise VoiceStreamError("Configure a Home Assistant internal URL for Realtime Voice") from exc
+
+
+async def async_voice_models(hass):
+    try:
+        async with asyncio.timeout(5):
+            async with async_get_clientsession(hass).get(
+                _base_url(hass).with_path("/api/realtime_voice/status"), allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    raise VoiceStreamError(f"Realtime Voice model discovery returned HTTP {response.status}")
+                status = await response.json()
+                return {model["id"]: model["title"] for model in status["models"]}
+    except (ClientError, OSError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        raise VoiceStreamError("Could not discover Realtime Voice models") from exc
+
+
+def _event(message):
+    if message.type != WSMsgType.TEXT:
+        raise VoiceStreamError(f"Expected a Realtime Voice event, received {message.type.name}")
+    try:
+        event = json.loads(message.data)
+    except ValueError as exc:
+        raise VoiceStreamError("Invalid Realtime Voice event JSON") from exc
+    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+        raise VoiceStreamError("Invalid Realtime Voice event")
+    if event["type"] == "error":
+        raise VoiceStreamError(f"Realtime Voice error: {event.get('code', 'unknown')}")
+    return event
+
+
+class SpeakerStream:
+    """Resample and pace model audio to the Rose board's 10 ms frames."""
+
+    def __init__(self, output_rate):
+        self._rate = output_rate
+        self._state = None
+        self._partial = bytearray()
+        self._frames: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=3000)
+        self._drained = asyncio.Event()
+
+    def push(self, pcm):
+        if len(pcm) % 2:
+            raise VoiceStreamError("Realtime Voice sent incomplete PCM samples")
+        pcm, self._state = audioop.ratecv(pcm, 2, 1, self._rate, PCM_RATE, self._state)
+        self._partial.extend(pcm)
+        end = len(self._partial) // FRAME_BYTES * FRAME_BYTES
+        for offset in range(0, end, FRAME_BYTES):
+            self._enqueue(bytes(self._partial[offset:offset + FRAME_BYTES]))
+        del self._partial[:end]
+
+    def _enqueue(self, frame):
+        try:
+            self._frames.put_nowait(frame)
+        except asyncio.QueueFull as exc:
+            raise VoiceStreamError("Realtime Voice speaker buffer is full") from exc
+
+    def flush(self):
+        if self._partial:
+            self._enqueue(bytes(self._partial).ljust(FRAME_BYTES, b"\0"))
+            self._partial.clear()
+
+    def clear(self):
+        self._state = None
+        self._partial.clear()
+        while not self._frames.empty():
+            self._frames.get_nowait()
+
+    async def finish(self):
+        self.flush()
+        self._enqueue(None)
+        await self._drained.wait()
+
+    async def play(self, writer, on_playback: Callable[[bytes], None] | None = None):
+        while (frame := await self._frames.get()) is not None:
+            writer.write(frame)
+            if on_playback is not None:
+                on_playback(frame)
+            await asyncio.wait_for(writer.drain(), 2)
+            await asyncio.sleep(FRAME_SECONDS)
+        # Allow the board time to drain its I2S DMA after the last paced frame.
+        await asyncio.sleep(0.1)
+        self._drained.set()
+
+
+async def async_voice_session(hass, model_id, microphone, writer, *, on_playback=None):
+    url = _base_url(hass).with_path("/api/realtime_voice/ws")
+    try:
+        async with asyncio.timeout(1830):
+            async with async_get_clientsession(hass).ws_connect(url, heartbeat=20) as ws:
+                await ws.send_json({
+                    "type": "start", "model_id": model_id, "input_rate": PCM_RATE,
+                    "format": "pcm_s16le", "mode": "vad",
+                })
+                ready = _event(await ws.receive(timeout=30))
+                rate = ready.get("output_rate")
+                if (ready["type"] != "ready" or ready.get("format") != "pcm_s16le"
+                        or type(rate) is not int or not 8000 <= rate <= 96000):
+                    raise VoiceStreamError("Invalid Realtime Voice ready event")
+                await _relay(ws, microphone, SpeakerStream(rate), writer, on_playback)
+    except (ClientError, OSError, TimeoutError) as exc:
+        raise VoiceStreamError(f"Realtime Voice connection failed: {exc!s}") from exc
+
+
+async def _relay(ws, microphone, speaker, writer, on_playback):
+    async def upload():
+        async for frame in microphone:
+            await ws.send_bytes(frame)
+
+    upload_task = asyncio.create_task(upload())
+
+    async def download():
+        async for message in ws:
+            if message.type == WSMsgType.BINARY:
+                speaker.push(message.data)
+                continue
+            event = _event(message)
+            if event["type"] == "clear_audio":
+                speaker.clear()
+            elif event["type"] == "turn_done":
+                speaker.flush()
+            elif event["type"] == "session_ending":
+                upload_task.cancel()
+            elif event["type"] == "session_ended":
+                upload_task.cancel()
+                await speaker.finish()
+                await ws.send_json({"type": "playback_finished"})
+                return
+        raise VoiceStreamError(f"Realtime Voice disconnected (code {ws.close_code})")
+
+    download_task = asyncio.create_task(download())
+    playback_task = asyncio.create_task(speaker.play(writer, on_playback))
+    tasks = (upload_task, download_task, playback_task)
+    try:
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if not task.cancelled():
+                    task.result()
+            if download_task in done:
+                return
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

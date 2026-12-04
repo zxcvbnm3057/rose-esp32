@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from functools import partial
 import json
+import logging
 from pathlib import Path
-import struct
+import socket
 
 from .client import RoseApiError
 from .transport import protocol as wire
 from .transport.client import IoTAgentClient
 from .transport.connector import IoTAgentConnector
+
+LOGGER = logging.getLogger(__name__)
 
 
 class RoseDirectClient:
@@ -22,7 +26,8 @@ class RoseDirectClient:
         self._pairing = False
         self._queue = asyncio.Queue(maxsize=128)
         self._loop = asyncio.get_running_loop()
-        self._voice_listener = None
+        self._audio_requested = False
+        self.audio_on = False
         self._transport.set_event_callback(self._receive_frame)
         for opcode, name in (
             (wire.EVENT_BLE_DEVICE_IN_RANGE, "ble_device_in_range"),
@@ -41,32 +46,12 @@ class RoseDirectClient:
     def _receive_frame(self, frame):
         payload = frame.payload
         if payload and payload[0] in (0x73, 0x74, 0x75):
-            if self._voice_listener is not None and len(payload) >= 5:
-                session = int.from_bytes(payload[1:5], "little")
-                self._loop.call_soon_threadsafe(
-                    self._deliver_voice, self._transport.generation, payload[0], session, payload[5:],
-                )
             return
         self._client.events.handle_event(frame)
-
-    def _deliver_voice(self, generation, opcode, session, data):
-        if self._voice_listener and self.audio_ready and self.audio_on and generation == self._transport.generation:
-            self._voice_listener(opcode, session, data)
-
-    def set_voice_listener(self, listener):
-        self._voice_listener = listener
 
     @property
     def voice_generation(self):
         return self._transport.generation
-
-    async def voice_command(self, generation, opcode, session, data=b""):
-        def send():
-            if generation != self._transport.generation or not self.audio_ready or not self.audio_on:
-                return None
-            return self._client.commands.audio_command(opcode, struct.pack("<I", session) + data)
-
-        await self._ack(send)
 
     def _forward(self, name, event):
         self._loop.call_soon_threadsafe(self._enqueue, self._transport.generation, name, event)
@@ -162,6 +147,8 @@ class RoseDirectClient:
                 if current:
                     if getattr(self, "_audio_pins", None) and not self.audio_ready:
                         await self.configure_audio(self._audio_pins)
+                    if self._audio_requested and not self.audio_on and not self.uses_live_audio:
+                        await self.set_audio_enabled(True)
                 yield {"type": "connection_change", "connected": current}
                 if current:
                     await self._call(self._client.request_sync)
@@ -199,10 +186,64 @@ class RoseDirectClient:
         self._audio_pins = dict(pins)
         self.audio_generation = self._transport.generation if pins else None
         self.audio_on = False
+        if not pins:
+            self._audio_requested = False
 
     async def set_audio_enabled(self, enabled):
         await self._ack(self._client.commands.audio_command, 0x71, bytes([enabled]))
         self.audio_on = enabled
+        self._audio_requested = enabled
+
+    @property
+    def uses_live_audio(self):
+        from .ports import AUDIO_PINS
+
+        return set(AUDIO_PINS) <= getattr(self, "_audio_pins", {}).keys()
+
+    @property
+    def audio_requested(self):
+        return self._audio_requested
+
+    def request_live_audio(self, enabled):
+        self._audio_requested = enabled
+
+    @asynccontextmanager
+    async def live_audio(self, token):
+        generation = self._transport.generation
+        if not self.audio_ready or self._transport.port == 65535:
+            raise RoseApiError("ESP32 live audio is not ready")
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(self._transport.host, self._transport.port + 1, limit=4096), 4,
+        )
+        started = False
+        try:
+            async with asyncio.timeout(3):
+                writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                writer.write(f"ROSE/AUDIO/1 {token}\n".encode("ascii"))
+                await writer.drain()
+                expected = f"ROSE/AUDIO/1 {self._transport.device_id}\n".encode("ascii")
+                if await reader.readline() != expected or generation != self._transport.generation:
+                    raise RoseApiError("ESP32 live audio identity check failed")
+            # Keep control commands ordered if the satellite is unloaded during startup.
+            start_task = asyncio.create_task(self._ack(self._client.commands.audio_command, 0x77, b"\x0d"))
+            try:
+                await asyncio.shield(start_task)
+            except asyncio.CancelledError:
+                result, = await asyncio.gather(start_task, return_exceptions=True)
+                started = result is None
+                raise
+            started = True
+            self.audio_on = True
+            yield reader, writer
+        finally:
+            self.audio_on = False
+            try:
+                if started and generation == self._transport.generation and self.audio_ready:
+                    await self._ack(self._client.commands.audio_command, 0x77, b"\x0e")
+            except RoseApiError as exc:
+                LOGGER.warning("Could not stop ESP32 live audio: %s", exc)
+            finally:
+                writer.close()
 
     @property
     def audio_connected(self):

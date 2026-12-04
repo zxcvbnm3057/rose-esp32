@@ -62,6 +62,13 @@ class RoseConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
     MINOR_VERSION = 3
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        from .voice_options import RoseVoiceOptions
+
+        return RoseVoiceOptions()
+
     def __init__(self) -> None:
         self._connection = {}
         self._device_id = None

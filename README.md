@@ -42,19 +42,21 @@ HACS 直接从仓库默认分支的 `custom_components/rose` 安装源码，不�
 
 在仓库根目录运行 `.\start-console.ps1`，输入设备地址和令牌，再打开 [Rose Console](http://127.0.0.1:8000/console/)。不需要 Docker 或单独启动 Vite；HA 的 Rose 直连条目也不依赖这个脚本。详见 [部署说明](deploy/README.md)。
 
-## ESP32-C6 板端唤醒
+## ESP32-C6 语音卫星
 
-使用 HA 直连时，选择「添加 IO 设备」→「I²S」，分别为麦克风和扬声器分配 BCLK、WS 和数据引脚，创建一个 **Assist 语音卫星**。麦克风状态、扬声器测试和音频开关都在同一个设备下。音频默认关闭；关闭会停止输入和输出，不释放引脚。
+使用 HA 直连时，选择「添加 IO 设备」→「I²S」，分别为麦克风和扬声器分配 BCLK、WS 和数据引脚。麦克风状态、扬声器测试和音频开关都在同一个设备下。
 
-同一条目配齐麦克风和扬声器后，HA 会创建一个 Assist 卫星。开启音频并配置 HA 首选 Assist 管线（含 STT 和 TTS）后，说出板端唤醒词，再说指令。麦克风音频只在唤醒后上传，HA 的回复只回到发起会话的同一台板。断线或关闭音频时会话取消；重连后需重新开启音频。语音使用 Rose 的局域网 TCP 连接，连接未加密，请勿直接暴露到不可信网络。
+语音卫星配齐麦克风和扬声器后会自动开始监听。关闭卫星的音频开关会停止上传录音，关闭状态会在重启后保留。待机音频以 16 kHz 单声道 PCM 经控制端口 + 1 的未加密 TCP 连接持续传给 HA。需要支持 Rose 双工音频接口的固件。
 
-固件使用 ESP-SR 2.6.0，PlatformIO 默认打包 `wn9_jarvis_tts`，唤醒词为「Jarvis」。接入 3.3 V 标准 Philips I²S 数字麦克风，在本地 `include/config.h` 中设置 `ROSE_MIC_BCLK_GPIO`、`ROSE_MIC_WS_GPIO` 和 `ROSE_MIC_DATA_GPIO`，然后使用 PlatformIO 的常规 Upload 烧写。Upload 会一并写入模型和分区表。未设置麦克风引脚时不启动唤醒任务。
+1. 在 HA 首选 Assist 管线配置流式唤醒引擎和唤醒词，例如 Wyoming openWakeWord 和 Hey Jarvis。
+2. 在同一个 HA 实例启用 Realtime Voice 和至少一个允许语音对话的模型。Rose 用 HA 的内部 URL 访问该集成。
+3. 打开「设置 → 设备与服务 → Rose → 此 ESP32 的配置」，为卫星选择 Realtime Voice 模型，并按需开启 HA 降噪。唤醒后才会向所选模型发送指令音频，使用服务端 VAD 断句。Realtime Voice 每个 HA 实例只接受一条活动会话。
 
-麦克风默认读左声道、32-bit I²S 时隙，转换为 16 kHz、16-bit 单声道供模型推理。若麦克风的 L/R 选择脚接为右声道，设置 `ROSE_MIC_RIGHT_SLOT 1`。GPIO 不能与已有 UART、GPIO、ADC 或红外配置共用。接线示例见 [配置模板](include/config.TEMPLATE.h)。
+语音卫星使用 16 kHz、有符号 16 位、单声道 PCM。
 
-首次验证时从 UART0 串口日志（当前 `COM4`，115200）查看 `Listening with wn9_jarvis_tts`，说出「Jarvis」后查看 `Wake word detected`。要回退到 WakeNet10s，把 `platformio.ini` 中的 `custom_wake_model` 改为 `wn10s_hilexin` 后完整 Upload。
+麦克风默认读左声道、32 位 I²S 时隙，转换为 16 位 PCM 输出，无板端降噪。若麦克风的 L/R 选择脚接为右声道，设置 `ROSE_MIC_RIGHT_SLOT 1`。GPIO 不能与已有 UART、GPIO、ADC 或红外配置共用。接线示例见 [配置模板](include/config.TEMPLATE.h)。
 
-启用麦克风后，默认在唤醒模型前使用 ESP-SR 的轻量单麦降噪。设置 `ROSE_MIC_NOISE_SUPPRESSION 0` 可用原始音频对比误唤醒和漏唤醒情况。ESP-SR 2.6.0 的 NSNet2/3 配置不支持 C6；扬声器回声消除（AEC）需要与麦克风同步的回放参考信号，留到播放链路接入时处理。
+每个卫星可以在 Rose 条目配置中独立开启 Home Assistant 回声消除，默认关闭。HA 以发给 ESP32 的播放 PCM 作为参考，在降噪前估计并扣除麦克风回声。即使固件启用了 `ROSE_LIVE_AEC=1`，HA 也会继续处理上行音频。滤波器覆盖约 300 毫秒的总延迟和回声路径，实际效果受网络抖动和扬声器缓冲影响。
 
 ## 开发验证
 
