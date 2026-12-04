@@ -104,7 +104,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     @callback
     def on_pipeline_event(self, event: PipelineEvent) -> None:
-        """Rose manages conversation state through its Realtime Voice session."""
+        """Rose manages conversation state through its Rose Assistant session."""
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -375,7 +375,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
     async def async_start_manual_conversation(self):
         self._require_audio_enabled()
         if not self._model_id:
-            raise HomeAssistantError("Select a Realtime Voice model in the Rose options")
+            raise HomeAssistantError("Select a Rose Assistant model in the Rose options")
         self._update_worker()
         if self._manual_conversation or self.state != AssistSatelliteState.IDLE or self._speaker_test.locked():
             raise HomeAssistantError("The ESP32 audio stream is busy")
@@ -524,7 +524,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 LOGGER.debug("Rose satellite %s wake candidate was not confirmed by Voice Support", self.entity_id)
                 continue
             if not self._model_id:
-                LOGGER.warning("Rose satellite %s detected a wake word without a configured Realtime Voice model", self.entity_id)
+                LOGGER.warning("Rose satellite %s detected a wake word without a configured Rose Assistant model", self.entity_id)
                 continue
 
             try:

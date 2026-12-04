@@ -1,4 +1,4 @@
-"""Exercise the local Realtime Voice wire exchange without a cloud provider."""
+"""Exercise the local Rose Assistant wire exchange without a cloud provider."""
 
 import asyncio
 from abc import ABC, abstractmethod
@@ -27,11 +27,10 @@ def voice(monkeypatch):
 
     stub("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass: hass.session)
     stub("homeassistant.helpers.network", NoURLAvailableError=RuntimeError, get_url=lambda hass, **_: hass.url)
-    path = Path(__file__).parents[1] / "custom_components" / "rose" / "realtime_voice.py"
-    spec = importlib.util.spec_from_file_location("rose_realtime_voice_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    package = "custom_components.rose_audio_test"
+    root = Path(__file__).parents[1] / "custom_components" / "rose"
+    stub(package, __path__=[str(root)])
+    return importlib.import_module(f"{package}.rose_assistant")
 
 
 @pytest.mark.parametrize("remote_disconnect", [False, True])
@@ -44,7 +43,11 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, satellite_m
         debug = satellite_module.VoiceDebugSession(16000)
 
         async def status(_request):
-            return web.json_response({"models": [{"id": "kitchen", "title": "Kitchen"}]})
+            return web.json_response({
+                "url": "/api/rose_assistant/ws",
+                "models": [{"id": "kitchen", "title": "Kitchen", "provider": "qwen"}],
+                "providers": ["qwen"],
+            })
 
         async def websocket(request):
             ws = web.WebSocketResponse()
@@ -70,8 +73,8 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, satellite_m
             pass
 
         app = web.Application()
-        app.router.add_get("/api/realtime_voice/status", status)
-        app.router.add_get("/api/realtime_voice/ws", websocket)
+        app.router.add_get("/api/rose_assistant/status", status)
+        app.router.add_get("/api/rose_assistant/ws", websocket)
         runner = web.AppRunner(app)
         await runner.setup()
         try:
@@ -190,11 +193,9 @@ def satellite_module(voice, monkeypatch):
     stub("homeassistant.core", callback=lambda function: function)
     stub("homeassistant.exceptions", HomeAssistantError=RuntimeError)
     stub("homeassistant.helpers.update_coordinator", CoordinatorEntity=CoordinatorEntity)
-    package = "custom_components.rose_audio_test"
+    package = voice.__package__
     root = Path(__file__).parents[1] / "custom_components" / "rose"
-    stub(package, __path__=[str(root)])
     stub(f"{package}.client", RoseApiError=RuntimeError)
-    monkeypatch.setitem(sys.modules, f"{package}.realtime_voice", voice)
     spec = importlib.util.spec_from_file_location(f"{package}.assist_satellite", root / "assist_satellite.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

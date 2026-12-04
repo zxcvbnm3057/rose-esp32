@@ -1,4 +1,4 @@
-"""Bounded, in-memory diagnostics for a Realtime Voice session."""
+"""Bounded, in-memory diagnostics for a Rose Assistant session."""
 
 from collections import deque
 from time import monotonic

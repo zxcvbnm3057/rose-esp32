@@ -1,4 +1,4 @@
-"""Client for the local Realtime Voice integration."""
+"""Client for the local Rose Assistant integration."""
 from __future__ import annotations
 
 import asyncio
@@ -20,44 +20,45 @@ CONF_VOICE_MODEL = "voice_model"
 CONF_NOISE_SUPPRESSION = "voice_noise_suppression"
 CONF_ECHO_CANCELLATION = "voice_echo_cancellation"
 LOGGER = logging.getLogger(__name__)
+API_PATH = "/api/rose_assistant"
 
 
 class VoiceStreamError(RuntimeError):
-    """Realtime Voice is unavailable or rejected the session."""
+    """Rose Assistant is unavailable or rejected the session."""
 
 
 def _base_url(hass) -> URL:
     try:
         return URL(get_url(hass, allow_external=False, allow_cloud=False))
     except NoURLAvailableError as exc:
-        raise VoiceStreamError("Configure a Home Assistant internal URL for Realtime Voice") from exc
+        raise VoiceStreamError("Configure a Home Assistant internal URL for Rose Assistant") from exc
 
 
 async def async_voice_models(hass):
     try:
         async with asyncio.timeout(5):
             async with async_get_clientsession(hass).get(
-                _base_url(hass).with_path("/api/realtime_voice/status"), allow_redirects=False,
+                _base_url(hass).with_path(f"{API_PATH}/status"), allow_redirects=False,
             ) as response:
                 if response.status != 200:
-                    raise VoiceStreamError(f"Realtime Voice model discovery returned HTTP {response.status}")
+                    raise VoiceStreamError(f"Rose Assistant model discovery returned HTTP {response.status}")
                 status = await response.json()
                 return {model["id"]: model["title"] for model in status["models"]}
     except (ClientError, OSError, TimeoutError, ValueError, KeyError, TypeError) as exc:
-        raise VoiceStreamError("Could not discover Realtime Voice models") from exc
+        raise VoiceStreamError("Could not discover Rose Assistant models") from exc
 
 
 def _event(message):
     if message.type != WSMsgType.TEXT:
-        raise VoiceStreamError(f"Expected a Realtime Voice event, received {message.type.name}")
+        raise VoiceStreamError(f"Expected a Rose Assistant event, received {message.type.name}")
     try:
         event = json.loads(message.data)
     except ValueError as exc:
-        raise VoiceStreamError("Invalid Realtime Voice event JSON") from exc
+        raise VoiceStreamError("Invalid Rose Assistant event JSON") from exc
     if not isinstance(event, dict) or not isinstance(event.get("type"), str):
-        raise VoiceStreamError("Invalid Realtime Voice event")
+        raise VoiceStreamError("Invalid Rose Assistant event")
     if event["type"] == "error":
-        raise VoiceStreamError(f"Realtime Voice error: {event.get('code', 'unknown')}")
+        raise VoiceStreamError(f"Rose Assistant error: {event.get('code', 'unknown')}")
     return event
 
 
@@ -73,7 +74,7 @@ class SpeakerStream:
 
     def push(self, pcm):
         if len(pcm) % 2:
-            raise VoiceStreamError("Realtime Voice sent incomplete PCM samples")
+            raise VoiceStreamError("Rose Assistant sent incomplete PCM samples")
         pcm, self._state = audioop.ratecv(pcm, 2, 1, self._rate, PCM_RATE, self._state)
         self._partial.extend(pcm)
         end = len(self._partial) // FRAME_BYTES * FRAME_BYTES
@@ -85,7 +86,7 @@ class SpeakerStream:
         try:
             self._frames.put_nowait(frame)
         except asyncio.QueueFull as exc:
-            raise VoiceStreamError("Realtime Voice speaker buffer is full") from exc
+            raise VoiceStreamError("Rose Assistant speaker buffer is full") from exc
 
     def flush(self):
         if self._partial:
@@ -126,7 +127,7 @@ class SpeakerStream:
 
 
 async def async_voice_session(hass, model_id, microphone, writer, *, on_playback=None, debug=None):
-    url = _base_url(hass).with_path("/api/realtime_voice/ws")
+    url = _base_url(hass).with_path(f"{API_PATH}/ws")
     try:
         async with asyncio.timeout(1830):
             async with async_get_clientsession(hass).ws_connect(url, heartbeat=20) as ws:
@@ -138,12 +139,12 @@ async def async_voice_session(hass, model_id, microphone, writer, *, on_playback
                 rate = ready.get("output_rate")
                 if (ready["type"] != "ready" or ready.get("format") != "pcm_s16le"
                         or type(rate) is not int or not 8000 <= rate <= 96000):
-                    raise VoiceStreamError("Invalid Realtime Voice ready event")
+                    raise VoiceStreamError("Invalid Rose Assistant ready event")
                 if debug is not None:
                     debug.rates["output"] = rate
                 await _relay(ws, microphone, SpeakerStream(rate), writer, on_playback, debug)
     except (ClientError, OSError, TimeoutError) as exc:
-        raise VoiceStreamError(f"Realtime Voice connection failed: {exc!s}") from exc
+        raise VoiceStreamError(f"Rose Assistant connection failed: {exc!s}") from exc
 
 
 async def _relay(ws, microphone, speaker, writer, on_playback, debug):
@@ -162,7 +163,7 @@ async def _relay(ws, microphone, speaker, writer, on_playback, debug):
     async def download():
         async for message in ws:
             if message.type == WSMsgType.ERROR:
-                LOGGER.debug("Realtime Voice connection ended: %s", ws.exception())
+                LOGGER.debug("Rose Assistant connection ended: %s", ws.exception())
                 return
             if message.type == WSMsgType.BINARY:
                 speaker.push(message.data)

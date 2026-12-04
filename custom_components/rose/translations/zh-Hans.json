@@ -45,8 +45,8 @@
         }
     },
     "options": {
-        "step": {"init": {"title": "语音卫星", "data": {"voice_model": "Realtime Voice 模型", "voice_noise_suppression": "Home Assistant 降噪", "voice_echo_cancellation": "Home Assistant 回声消除"}}},
-        "error": {"voice_service_unavailable": "暂时无法获取 Realtime Voice 模型。请检查 Home Assistant 内部 URL 并启用至少一个语音模型。", "model_unavailable": "所选语音模型不可用。"},
+        "step": {"init": {"title": "语音卫星", "data": {"voice_model": "Rose Assistant 模型", "voice_noise_suppression": "Home Assistant 降噪", "voice_echo_cancellation": "Home Assistant 回声消除"}}},
+        "error": {"voice_service_unavailable": "暂时无法获取 Rose Assistant 模型。请检查 Home Assistant 内部 URL 并启用至少一个语音模型。", "model_unavailable": "所选语音模型不可用。"},
         "abort": {"no_satellite": "请先为这台 ESP32 添加 Assist 语音卫星。"}
     },
     "config_subentries": {

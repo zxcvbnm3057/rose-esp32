@@ -43,8 +43,8 @@
         }
     },
     "options": {
-        "step": {"init": {"title": "Voice satellite", "data": {"voice_model": "Realtime Voice model", "voice_noise_suppression": "Home Assistant noise suppression", "voice_echo_cancellation": "Home Assistant echo cancellation"}}},
-        "error": {"voice_service_unavailable": "Realtime Voice model discovery is unavailable. Check the internal Home Assistant URL and enable at least one voice model.", "model_unavailable": "The selected voice model is unavailable."},
+        "step": {"init": {"title": "Voice satellite", "data": {"voice_model": "Rose Assistant model", "voice_noise_suppression": "Home Assistant noise suppression", "voice_echo_cancellation": "Home Assistant echo cancellation"}}},
+        "error": {"voice_service_unavailable": "Rose Assistant model discovery is unavailable. Check the internal Home Assistant URL and enable at least one voice model.", "model_unavailable": "The selected voice model is unavailable."},
         "abort": {"no_satellite": "Add an Assist satellite to this ESP32 first."}
     },
     "config_subentries": {
