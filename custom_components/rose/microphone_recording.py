@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .client import RoseApiError
-from .rose_assistantimport CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION, FRAME_BYTES, PCM_RATE, VoiceStreamError
+from .rose_assistant import CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION, FRAME_BYTES, PCM_RATE, VoiceStreamError
 from .wake_verification import FRAME_MS, async_detect_wake_word, async_verify_wake_word
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
