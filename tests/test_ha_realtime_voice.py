@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import importlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -121,6 +122,36 @@ def test_play_queued_test_tone_finishes_without_a_session_end(voice):
         writer = SimpleNamespace(write=frames.append, drain=drain)
         await asyncio.wait_for(speaker.play(writer, references.append, queued_only=True), 1)
         assert frames == references == [tone[:320], tone[320:]]
+
+    asyncio.run(run())
+
+
+def test_speaker_playback_does_not_add_drain_time_to_frame_interval(voice, monkeypatch):
+    async def run():
+        now = 10.0
+        writes = []
+        loop = asyncio.get_running_loop()
+
+        async def drain():
+            nonlocal now
+            now += 0.003
+
+        async def sleep(delay):
+            nonlocal now
+            now += delay
+
+        with monkeypatch.context() as timing:
+            timing.setattr(loop, "time", lambda: now)
+            timing.setattr(voice.asyncio, "sleep", sleep)
+            speaker = voice.SpeakerStream(16000)
+            speaker.push(b"\x01\x00" * (160 * 100))
+            writer = SimpleNamespace(write=lambda _: writes.append(now), drain=drain)
+            await speaker.play(writer, queued_only=True)
+
+        assert len(writes) == 100
+        assert writes[1] - writes[0] == pytest.approx(0.003)
+        assert writes[-1] - writes[-2] == pytest.approx(0.01)
+        assert writes[-1] - writes[0] == pytest.approx(0.96)
 
     asyncio.run(run())
 
@@ -369,6 +400,86 @@ def test_microphone_recording_requires_admin_and_serves_wav(satellite_module, mo
     target.async_play_debug_audio.assert_awaited_once_with(pcm, 24000)
 
 
+@pytest.mark.parametrize("action, method", [
+    ("microphone", "async_test_microphone"),
+    ("speaker", "async_test_speaker"),
+    ("conversation", "async_start_manual_conversation"),
+])
+def test_voice_panel_dispatches_satellite_action(satellite_module, monkeypatch, action, method):
+    http = ModuleType("homeassistant.components.http")
+    http.HomeAssistantView = object
+    keys = ModuleType("homeassistant.components.http.const")
+    keys.KEY_HASS = "hass"
+    keys.KEY_HASS_USER = "user"
+    monkeypatch.setitem(sys.modules, http.__name__, http)
+    monkeypatch.setitem(sys.modules, keys.__name__, keys)
+    name = f"{satellite_module.__package__}.microphone_recording"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module(name)
+    operation = AsyncMock()
+    runtime = {
+        "satellite": SimpleNamespace(**{method: operation}),
+        "client": SimpleNamespace(audio_ready=True, audio_requested=True, uses_live_audio=True),
+    }
+    request = type("Request", (dict,), {})(user=SimpleNamespace(is_admin=False))
+    request.app = {"hass": SimpleNamespace(data={module.DOMAIN: {"board": runtime}})}
+    view = module.VoiceControlView()
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(view.post(request, "board", action))
+    operation.assert_not_awaited()
+    request["user"].is_admin = True
+    assert asyncio.run(view.post(request, "board", action)).status == 204
+    operation.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_browser_wake_test_runs_hey_jarvis_and_reports_verification(satellite_module, monkeypatch, verified):
+    http = ModuleType("homeassistant.components.http")
+    http.HomeAssistantView = type("View", (), {"json": staticmethod(web.json_response)})
+    http_const = ModuleType("homeassistant.components.http.const")
+    http_const.KEY_HASS = "hass"
+    http_const.KEY_HASS_USER = "user"
+    monkeypatch.setitem(sys.modules, http.__name__, http)
+    monkeypatch.setitem(sys.modules, http_const.__name__, http_const)
+    name = f"{satellite_module.__package__}.microphone_recording"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module(name)
+    pcm = b"\x10\x00" * 160
+
+    async def detect(audio, word_id):
+        assert word_id == "hey_jarvis"
+        assert await anext(audio) == (pcm, 0)
+        return SimpleNamespace(wake_word_phrase="Hey Jarvis", timestamp=0)
+
+    async def verify(_hass, satellite_id, result, history, microphone, *, detection_end):
+        assert satellite_id is None
+        assert result.wake_word_phrase == "Hey Jarvis"
+        assert list(history) == [(pcm, 0)]
+        assert detection_end == 10
+        assert await anext(microphone) == (pcm, 10)
+        return b"" if verified else None
+
+    async def upload(_size):
+        yield pcm * 2
+
+    detector = SimpleNamespace(available=True, async_process_audio_stream=detect)
+    satellite = SimpleNamespace(_wake_detector=lambda: (detector, "hey_jarvis"))
+    hass = SimpleNamespace(data={module.DOMAIN: {"board": {"satellite": satellite}}})
+    request = type("Request", (dict,), {})(user=SimpleNamespace(is_admin=False))
+    request.app = {"hass": hass}
+    request.content = SimpleNamespace(iter_chunked=upload)
+    monkeypatch.setattr(module, "async_verify_wake_word", verify)
+    view = module.BrowserWakeTestView()
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(view.post(request, "board"))
+    request["user"].is_admin = True
+    response = asyncio.run(view.post(request, "board"))
+    assert response.status == 200
+    assert json.loads(response.body) == {
+        "status": "confirmed" if verified else "unconfirmed", "phrase": "Hey Jarvis",
+    }
+
+
 def test_manual_conversation_opens_audio_only_for_the_session(satellite_module):
     async def run():
         satellite = make_satellite(satellite_module)
@@ -454,8 +565,9 @@ def test_manual_conversation_interrupts_and_resumes_standby(satellite_module):
 
 
 def test_vad_keeps_speech_onset_and_is_independent_per_satellite(satellite_module):
-    first = satellite_module.WakeAudio()
-    second = satellite_module.WakeAudio()
+    wake_module = importlib.import_module(f"{satellite_module.__package__}.wake_verification")
+    first = wake_module.WakeAudio()
+    second = wake_module.WakeAudio()
     frame = b"\x01\x00" * 160
     assert first.feed((frame, 10), 0.0) == ()
     assert first.feed((frame, 20), 0.9) == ((frame, 10), (frame, 20))

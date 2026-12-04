@@ -2,18 +2,48 @@
 
 import asyncio
 from collections import deque
+from contextlib import aclosing
+
+from homeassistant.components.assist_pipeline.audio_enhancer import MicroVadSpeexEnhancer
 
 try:
     from homeassistant.components import voice_support
 except ImportError:
     voice_support = None  # Home Assistant before 2026.12.
 
-from .realtime_voice import FRAME_BYTES
+from .realtime_voice import FRAME_BYTES, VoiceStreamError
 
 FRAME_MS = 10
 REFERENCE_FRAMES = 200
 FOLLOWUP_FRAMES = 40
 SILENCE = bytes(FRAME_BYTES)
+
+
+async def async_detect_wake_word(provider, word_id, microphone, stop):
+    gate = WakeAudio()
+    vad = MicroVadSpeexEnhancer(0, 0, True)
+
+    async def wake_audio():
+        while not stop.is_set():
+            try:
+                frame = await asyncio.wait_for(anext(microphone), 0.2)
+            except TimeoutError:
+                continue
+            except StopAsyncIteration:
+                return
+            if stop.is_set():
+                return
+            if not provider.available:
+                raise VoiceStreamError("The preferred Assist pipeline's wake word provider is unavailable")
+            pcm, timestamp = frame
+            probability = vad.enhance_chunk(pcm, timestamp).speech_probability
+            for candidate_frame in gate.feed(frame, probability):
+                gate.sent(candidate_frame[1])
+                yield candidate_frame
+
+    async with aclosing(wake_audio()) as audio:
+        result = await provider.async_process_audio_stream(audio, word_id)
+    return result, gate
 
 
 class WakeAudio:
@@ -68,7 +98,7 @@ async def async_verify_wake_word(hass, satellite_id, result, history, microphone
         async with asyncio.timeout(0.8):
             while wake_ms + FOLLOWUP_FRAMES * FRAME_MS > (len(frames) + len(followup)) * FRAME_MS:
                 followup.append(await anext(microphone))
-    except TimeoutError:
+    except (TimeoutError, StopAsyncIteration):
         return None
     frames.extend(pcm for pcm, _ in followup)
 

@@ -248,7 +248,6 @@
     },
     "entity": {
         "binary_sensor": {"microphone_active": {"name": "麦克风已启用"}},
-        "button": {"speaker_test": {"name": "测试扬声器"}, "microphone_test": {"name": "测试麦克风"}, "start_voice_conversation": {"name": "开始语音对话"}},
         "switch": {"ble_pairing": {"name": "BLE 配对"}, "audio_enabled": {"name": "音频"}},
         "sensor": {
             "microphone_level": {"name": "麦克风音量"},

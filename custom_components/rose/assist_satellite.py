@@ -34,7 +34,7 @@ from .realtime_voice import (
     VoiceStreamError,
     async_voice_session,
 )
-from .wake_verification import WakeAudio, async_verify_wake_word
+from .wake_verification import async_detect_wake_word, async_verify_wake_word
 from .voice_debug import VoiceDebugSession
 
 LOGGER = logging.getLogger(__name__)
@@ -388,27 +388,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     async def _detect_and_relay(self, microphone, writer, on_playback, detector):
         async def detect(provider, word_id, stop):
-            gate = WakeAudio()
-            vad = MicroVadSpeexEnhancer(0, 0, True)
-
-            async def wake_audio():
-                while not stop.is_set():
-                    try:
-                        frame = await asyncio.wait_for(anext(microphone), 0.2)
-                    except TimeoutError:
-                        continue
-                    if stop.is_set():
-                        return
-                    if not provider.available:
-                        raise VoiceStreamError("The preferred Assist pipeline's wake word provider is unavailable")
-                    pcm, timestamp = frame
-                    probability = vad.enhance_chunk(pcm, timestamp).speech_probability
-                    for candidate_frame in gate.feed(frame, probability):
-                        gate.sent(candidate_frame[1])
-                        yield candidate_frame
-
-            async with aclosing(wake_audio()) as audio:
-                result = await provider.async_process_audio_stream(audio, word_id)
+            result, gate = await async_detect_wake_word(provider, word_id, microphone, stop)
             if result is None:
                 raise VoiceStreamError("The wake word provider stopped listening")
             wake = {"phrase": result.wake_word_phrase or result.wake_word_id, "status": "detected"}

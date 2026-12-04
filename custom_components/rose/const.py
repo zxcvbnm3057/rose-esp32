@@ -29,7 +29,7 @@ IO_DEVICE_TYPES = {
 }
 DEFAULT_NAME = "Rose Platform"
 EVENT_BLE_PRESENCE = "rose_ble_presence"
-PLATFORMS = ["binary_sensor", "button", "climate", "device_tracker", "light", "number", "sensor", "switch"]
+PLATFORMS = ["binary_sensor", "climate", "device_tracker", "light", "number", "sensor", "switch"]
 
 
 def entry_platforms(entry):

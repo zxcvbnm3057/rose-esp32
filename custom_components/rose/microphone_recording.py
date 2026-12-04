@@ -1,5 +1,6 @@
 """Authenticated access to the latest microphone test for each board."""
 
+import asyncio
 import io
 import wave
 import audioop
@@ -11,10 +12,12 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .client import RoseApiError
-from .realtime_voice import PCM_RATE, VoiceStreamError
+from .realtime_voice import FRAME_BYTES, PCM_RATE, VoiceStreamError
+from .wake_verification import FRAME_MS, async_detect_wake_word, async_verify_wake_word
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PLAYBACK_SECONDS = 20
+BROWSER_CAPTURE_BYTES = 5 * PCM_RATE * 2
 
 
 class MicrophoneRecordingView(HomeAssistantView):
@@ -47,11 +50,14 @@ class MicrophoneRecordingView(HomeAssistantView):
         debug = runtime.get("voice_debug")
         rate = PCM_RATE
         if track == "status" and "satellite" in runtime:
+            client = runtime["client"]
             return self.json({
                 "title": runtime["entry"].title, "wake": runtime.get("voice_wake"),
                 "wake_test": runtime.get("microphone_test", {}),
                 "microphone": bool(runtime.get("microphone_recording")),
                 "session": debug.snapshot() if debug else None,
+                "audio_ready": client.audio_ready and client.audio_requested,
+                "duplex": client.uses_live_audio,
             }, headers={"Cache-Control": "no-store"})
         if track is None:
             pcm = runtime.get("microphone_recording")
@@ -68,6 +74,86 @@ class MicrophoneRecordingView(HomeAssistantView):
             audio.writeframes(pcm)
         return web.Response(body=buffer.getvalue(), content_type="audio/wav",
                             headers={"Cache-Control": "no-store"})
+
+
+class VoiceControlView(HomeAssistantView):
+    url = "/api/rose/voice_control/{entry_id}/{action}"
+    name = "api:rose:voice_control"
+    requires_auth = True
+
+    async def post(self, request, entry_id, action):
+        if not request[KEY_HASS_USER].is_admin:
+            raise web.HTTPForbidden
+        runtime = request.app[KEY_HASS].data.get(DOMAIN, {}).get(entry_id, {})
+        if (satellite := runtime.get("satellite")) is None:
+            raise web.HTTPNotFound
+        client = runtime["client"]
+        if not (client.audio_ready and client.audio_requested):
+            return self.json_message("Turn on Audio and connect the ESP32 first", status_code=409)
+        if action == "speaker":
+            operation = satellite.async_test_speaker if client.uses_live_audio else client.play_audio_test
+        elif action == "microphone" and client.uses_live_audio:
+            operation = satellite.async_test_microphone
+        elif action == "conversation" and client.uses_live_audio:
+            operation = satellite.async_start_manual_conversation
+        else:
+            raise web.HTTPNotFound
+        try:
+            await operation()
+        except (HomeAssistantError, RoseApiError, OSError, TimeoutError) as exc:
+            return self.json_message(str(exc) or type(exc).__name__, status_code=409)
+        return web.Response(status=204)
+
+
+class BrowserWakeTestView(HomeAssistantView):
+    url = "/api/rose/browser_wake_test/{entry_id}"
+    name = "api:rose:browser_wake_test"
+    requires_auth = True
+
+    async def post(self, request, entry_id):
+        if not request[KEY_HASS_USER].is_admin:
+            raise web.HTTPForbidden
+        hass = request.app[KEY_HASS]
+        satellite = hass.data.get(DOMAIN, {}).get(entry_id, {}).get("satellite")
+        if satellite is None:
+            raise web.HTTPNotFound
+
+        pcm = bytearray()
+        async for chunk in request.content.iter_chunked(8192):
+            pcm.extend(chunk)
+            if len(pcm) > BROWSER_CAPTURE_BYTES:
+                raise web.HTTPRequestEntityTooLarge(max_size=BROWSER_CAPTURE_BYTES, actual_size=len(pcm))
+        if not pcm or len(pcm) % FRAME_BYTES:
+            return self.json_message("Expected complete 16 kHz mono PCM frames", status_code=400)
+
+        try:
+            detector = satellite._wake_detector()
+            if detector is None:
+                return self.json_message("Wake word engine unavailable", status_code=503)
+
+            async def frames():
+                for offset in range(0, len(pcm), FRAME_BYTES):
+                    yield bytes(pcm[offset:offset + FRAME_BYTES]), offset // FRAME_BYTES * FRAME_MS
+                # Let Wyoming return its last candidate before the input iterator ends.
+                padding = bytes(FRAME_BYTES)
+                for index in range(40):
+                    await asyncio.sleep(FRAME_MS / 1000)
+                    yield padding, (len(pcm) // FRAME_BYTES + index) * FRAME_MS
+
+            async with asyncio.timeout(10):
+                microphone = frames()
+                result, gate = await async_detect_wake_word(*detector, microphone, asyncio.Event())
+                if result is None:
+                    return self.json({"status": "not_detected"}, headers={"Cache-Control": "no-store"})
+                verified = await async_verify_wake_word(
+                    hass, None, result, gate.history, microphone,
+                    detection_end=gate.detection_end(result.timestamp),
+                )
+            return self.json({"status": "confirmed" if verified is not None else "unconfirmed",
+                              "phrase": result.wake_word_phrase or result.wake_word_id},
+                             headers={"Cache-Control": "no-store"})
+        except (HomeAssistantError, VoiceStreamError, OSError, TimeoutError) as exc:
+            return self.json_message(str(exc) or "Wake word test timed out", status_code=503)
 
 
 class VoiceDebugPlaybackView(HomeAssistantView):

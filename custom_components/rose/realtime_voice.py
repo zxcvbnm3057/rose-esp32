@@ -15,6 +15,7 @@ from yarl import URL
 PCM_RATE = 16000
 FRAME_BYTES = 320
 FRAME_SECONDS = 0.01
+PLAYBACK_LEAD_SECONDS = 0.03
 CONF_VOICE_MODEL = "voice_model"
 CONF_NOISE_SUPPRESSION = "voice_noise_suppression"
 CONF_ECHO_CANCELLATION = "voice_echo_cancellation"
@@ -103,15 +104,22 @@ class SpeakerStream:
         await self._drained.wait()
 
     async def play(self, writer, on_playback: Callable[[bytes], None] | None = None, *, queued_only=False):
+        clock = asyncio.get_running_loop().time
+        next_frame = clock() - PLAYBACK_LEAD_SECONDS
         while not queued_only or not self._frames.empty():
             frame = await self._frames.get()
             if frame is None:
                 break
+            now = clock()
+            # Keep a short lead for jitter without sending an unbounded catch-up burst.
+            next_frame = max(next_frame, now - PLAYBACK_LEAD_SECONDS)
+            if next_frame > now:
+                await asyncio.sleep(next_frame - now)
             writer.write(frame)
             if on_playback is not None:
                 on_playback(frame)
             await asyncio.wait_for(writer.drain(), 2)
-            await asyncio.sleep(FRAME_SECONDS)
+            next_frame += FRAME_SECONDS
         # Allow the board time to drain its I2S DMA after the last paced frame.
         await asyncio.sleep(0.1)
         self._drained.set()

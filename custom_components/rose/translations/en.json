@@ -246,7 +246,6 @@
     },
     "entity": {
         "binary_sensor": {"microphone_active": {"name": "Microphone active"}},
-        "button": {"speaker_test": {"name": "Test speaker"}, "microphone_test": {"name": "Test microphone"}, "start_voice_conversation": {"name": "Start voice conversation"}},
         "switch": {"ble_pairing": {"name": "BLE pairing"}, "audio_enabled": {"name": "Audio"}},
         "sensor": {
             "microphone_level": {"name": "Microphone level"},

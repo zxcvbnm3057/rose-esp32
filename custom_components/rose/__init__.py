@@ -50,7 +50,7 @@ from .const import (
 from .coordinator import RoseCoordinator
 from .device_groups import prepare_device_registry
 from .direct_client import RoseDirectClient
-from .microphone_recording import MicrophoneRecordingView, VoiceDebugPlaybackView
+from .microphone_recording import BrowserWakeTestView, MicrophoneRecordingView, VoiceControlView, VoiceDebugPlaybackView
 from .ports import apply_uart_changes, audio_pins, uart_bindings
 
 LOGGER = logging.getLogger(__name__)
@@ -104,6 +104,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     add_extra_js_url(hass, FRONTEND_MODULE_URL)
     hass.http.register_view(MicrophoneRecordingView)
     hass.http.register_view(VoiceDebugPlaybackView)
+    hass.http.register_view(BrowserWakeTestView)
+    hass.http.register_view(VoiceControlView)
     await async_register_panel(
         hass, RECORDINGS_PANEL, "rose-recordings",
         module_url=f"{FRONTEND_URL}/{RECORDINGS_MODULE_PATH.name}?v={RECORDINGS_MODULE_PATH.stat().st_mtime_ns}",
@@ -258,6 +260,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if direct and "ble_bonds" in coordinator.data:
         _sync_ble_bonds(hass, entry, coordinator.data["ble_bonds"])
     _prepare_device_registry(hass, entry, coordinator)
+    if direct:
+        registry = er.async_get(hass)
+        for key in ("speaker_test", "microphone_test", "start_voice_conversation"):
+            entity_id = registry.async_get_entity_id("button", DOMAIN, scoped_id(entry, f"rose_{key}"))
+            if entity_id is not None:
+                registry.async_remove(entity_id)
     if direct and not pins:
         registry = er.async_get(hass)
         entity_id = registry.async_get_entity_id("switch", DOMAIN, scoped_id(entry, "rose_audio_enabled"))
