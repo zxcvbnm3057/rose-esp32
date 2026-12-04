@@ -1,0 +1,95 @@
+"""Verify a candidate using a bounded slice of satellite PCM."""
+
+import asyncio
+from collections import deque
+
+try:
+    from homeassistant.components import voice_support
+except ImportError:
+    voice_support = None  # Home Assistant before 2026.12.
+
+from .realtime_voice import FRAME_BYTES
+
+FRAME_MS = 10
+REFERENCE_FRAMES = 200
+FOLLOWUP_FRAMES = 40
+SILENCE = bytes(FRAME_BYTES)
+
+
+class WakeAudio:
+    def __init__(self):
+        self.history = deque(maxlen=REFERENCE_FRAMES)
+        self._pending = deque(maxlen=40)
+        self._active_until = -1
+        self._sent_frames = 0
+        self._sent_timestamps = deque(maxlen=REFERENCE_FRAMES)
+
+    def sent(self, timestamp):
+        self._sent_timestamps.append(timestamp)
+        self._sent_frames += 1
+
+    def detection_end(self, timestamp):
+        if timestamp is not None and timestamp >= 0:
+            index = timestamp // FRAME_MS - self._sent_frames + len(self._sent_timestamps)
+            if 0 <= index < len(self._sent_timestamps):
+                return self._sent_timestamps[index] + FRAME_MS
+        return self.history[-1][1] + FRAME_MS if self.history else 0
+
+    def feed(self, frame, speech_probability):
+        _, timestamp = frame
+        self.history.append(frame)
+        self._pending.append(frame)
+        if speech_probability is not None and speech_probability >= 0.5:
+            self._active_until = timestamp + 700
+        if timestamp > self._active_until:
+            # Wyoming may wait for one more frame before returning a pending detection.
+            return ((SILENCE, timestamp),) if timestamp % 160 == 0 else ()
+        frames = tuple(self._pending)
+        self._pending.clear()
+        return frames
+
+
+async def async_verify_wake_word(hass, satellite_id, result, history, microphone, *, detection_end=None):
+    """Return command pre-roll after verification, or None for an unconfirmed wake."""
+    phrase = result.wake_word_phrase
+    if (voice_support is None or not history or not phrase
+            or not voice_support.async_verifies_wake_word(hass, phrase)):
+        return None
+
+    wake_ms = len(history) * FRAME_MS
+    if detection_end is not None:
+        wake_ms = min(wake_ms, max(0, detection_end - history[0][1]))
+        if not wake_ms:
+            return None
+    last_timestamp = history[-1][1]
+    frames = [pcm for pcm, _ in history]
+    followup = [(pcm, timestamp) for pcm, timestamp in result.queued_audio or () if timestamp > last_timestamp]
+    try:
+        async with asyncio.timeout(0.8):
+            while wake_ms + FOLLOWUP_FRAMES * FRAME_MS > (len(frames) + len(followup)) * FRAME_MS:
+                followup.append(await anext(microphone))
+    except TimeoutError:
+        return None
+    frames.extend(pcm for pcm, _ in followup)
+
+    async def verification_audio():
+        for pcm in frames:
+            yield pcm
+
+    request = voice_support.AudioRunRequest(
+        satellite_id=satellite_id, wake_word_phrase=phrase, wake_word_audio_ms=wake_ms,
+    )
+    run = await voice_support.async_start_run(hass, request, verification_audio())
+    if run is None:
+        return None
+    try:
+        verdict = await run.async_wake_word()
+    finally:
+        await run.async_close()
+
+    if not isinstance(verdict, voice_support.WakeWordAccepted):
+        return None
+    if not 0 <= verdict.wake_word_audio_ms <= len(frames) * FRAME_MS:
+        return None
+    offset = verdict.wake_word_audio_ms * (FRAME_BYTES // FRAME_MS)
+    return b"".join(frames)[offset:]

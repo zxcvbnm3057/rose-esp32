@@ -34,6 +34,7 @@ from .realtime_voice import (
     VoiceStreamError,
     async_voice_session,
 )
+from .wake_verification import WakeAudio, async_verify_wake_word
 
 LOGGER = logging.getLogger(__name__)
 MICROPHONE_TEST_SECONDS = 10
@@ -280,7 +281,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._work_requested.set()
 
     async def _stream(self, reader, writer, enhancer, echo, on_playback, detector):
-        frames = MicrophoneFrames(maxsize=200)
+        frames = MicrophoneFrames(maxsize=500)
 
         async def capture():
             timestamp = 0
@@ -312,15 +313,35 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _detect_and_relay(self, microphone, writer, on_playback, detector):
-        async def detect(provider, word_id):
+        async def detect(provider, word_id, stop):
+            gate = WakeAudio()
+            vad = MicroVadSpeexEnhancer(0, 0, True)
+
             async def wake_audio():
-                async for frame in microphone:
+                while not stop.is_set():
+                    try:
+                        frame = await asyncio.wait_for(anext(microphone), 0.2)
+                    except TimeoutError:
+                        continue
+                    if stop.is_set():
+                        return
                     if not provider.available:
                         raise VoiceStreamError("The preferred Assist pipeline's wake word provider is unavailable")
-                    yield frame
+                    pcm, timestamp = frame
+                    probability = vad.enhance_chunk(pcm, timestamp).speech_probability
+                    for candidate_frame in gate.feed(frame, probability):
+                        gate.sent(candidate_frame[1])
+                        yield candidate_frame
 
             async with aclosing(wake_audio()) as audio:
-                return await provider.async_process_audio_stream(audio, word_id)
+                result = await provider.async_process_audio_stream(audio, word_id)
+            if result is None:
+                raise VoiceStreamError("The wake word provider stopped listening")
+            command = await async_verify_wake_word(
+                self.hass, self.entity_id, result, gate.history, microphone,
+                detection_end=gate.detection_end(result.timestamp),
+            )
+            return result, command
 
         while True:
             if self._manual_conversation:
@@ -341,15 +362,14 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._manual_requested.wait(), max(0, self._mic_deadline - asyncio.get_running_loop().time()))
                 continue
-            wake_task = asyncio.create_task(detect(*detector))
+            stop_detection = asyncio.Event()
+            wake_task = asyncio.create_task(detect(*detector, stop_detection))
             manual_task = asyncio.create_task(self._manual_requested.wait())
             try:
                 await asyncio.wait((wake_task, manual_task), return_when=asyncio.FIRST_COMPLETED)
                 if self._manual_conversation:
                     continue
-                result = wake_task.result()
-                if result is None:
-                    raise VoiceStreamError("The wake word provider stopped listening")
+                result, command = wake_task.result()
             except (HomeAssistantError, OSError, TimeoutError, VoiceStreamError) as exc:
                 self._wake_retry_at = asyncio.get_running_loop().time() + WAKE_FAILURE_RETRY_SECONDS
                 if not self._mic_deadline:
@@ -360,10 +380,15 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 detector = None
                 continue
             finally:
+                # Wyoming can await its in-flight audio read during cancellation.
+                stop_detection.set()
                 wake_task.cancel()
                 manual_task.cancel()
                 await asyncio.gather(wake_task, manual_task, return_exceptions=True)
             if self._manual_conversation:
+                continue
+            if command is None:
+                LOGGER.debug("Rose satellite %s wake candidate was not confirmed by Voice Support", self.entity_id)
                 continue
             if self._mic_deadline:
                 test = self._runtime["microphone_test"]
@@ -379,15 +404,16 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 continue
 
             try:
-                await self._conversation(microphone, writer, on_playback, result.queued_audio or ())
+                await self._conversation(microphone, writer, on_playback, command)
             except VoiceStreamError as exc:
                 LOGGER.warning("Rose satellite %s conversation failed: %s", self.entity_id, exc)
                 await asyncio.sleep(1)
+            detector = self._available_detector()
 
-    async def _conversation(self, microphone, writer, on_playback, queued=()):
+    async def _conversation(self, microphone, writer, on_playback, queued=b""):
         async def command_audio():
-            for frame, _ in queued:
-                yield frame
+            for offset in range(0, len(queued), FRAME_BYTES):
+                yield queued[offset:offset + FRAME_BYTES]
             async for frame, _ in microphone:
                 yield frame
 

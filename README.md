@@ -48,9 +48,9 @@ HACS 直接从仓库默认分支的 `custom_components/rose` 安装源码，不�
 
 音频开关同时控制麦克风和扬声器，关闭状态会在重启后保留。配齐麦克风和扬声器并开启音频后，HA 唤醒引擎可用时，卫星经控制端口 + 1 的未加密 TCP 连接持续传输待机音频。点击「开始语音对话」会直接接入此卫星所选的 Realtime Voice 模型，已有的待机音频连接会用于对话。唤醒引擎不可用时，卫星在点击按钮后才建立对话的音频连接，在对话结束后关闭连接。HA 建立和关闭音频连接时会向板端发送相应的启动和停止指令。需要支持 Rose 双工音频接口的固件。
 
-1. 在 HA 首选 Assist 管线配置流式唤醒引擎和唤醒词，例如 Wyoming openWakeWord 和 Hey Jarvis。
+1. 在 HA 首选 Assist 管线配置 Wyoming openWakeWord 和 Hey Jarvis。在 HA 2026.12 或更新版本启用 Labs 的 Next-generation voice 并连接 Voice Support。每台卫星使用独立的 VAD 和检测流。openWakeWord 找到候选后，Rose 仅发出一段包含唤醒词的 PCM，由 Voice Support 复核。只有明确确认后才启动自动对话。也可点击「开始语音对话」直接进入所选模型。
 2. 在同一个 HA 实例启用 Realtime Voice 和至少一个允许语音对话的模型。Rose 用 HA 的内部 URL 访问该集成。
-3. 打开「设置 → 设备与服务 → Rose → 此 ESP32 的配置」，为卫星选择 Realtime Voice 模型，并按需开启 HA 降噪。唤醒后才会向所选模型发送指令音频，使用服务端 VAD 断句。Realtime Voice 每个 HA 实例只接受一条活动会话。
+3. 打开「设置 → 设备与服务 → Rose → 此 ESP32 的配置」，为卫星选择 Realtime Voice 模型，并按需开启 HA 降噪。Rose 从复核返回的边界开始发送指令音频，使用服务端 VAD 断句。模型 WebSocket 断开即结束通话，卫星按唤醒引擎状态恢复待机。Realtime Voice 每个 HA 实例只接受一条活动会话。
 
 语音卫星使用 16 kHz、有符号 16 位、单声道 PCM。
 

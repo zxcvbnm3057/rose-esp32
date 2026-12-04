@@ -4,9 +4,10 @@ from __future__ import annotations
 import asyncio
 import audioop
 import json
+import logging
 from collections.abc import Callable
 
-from aiohttp import ClientError, WSMsgType
+from aiohttp import ClientConnectionError, ClientError, WSMsgType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from yarl import URL
@@ -17,6 +18,7 @@ FRAME_SECONDS = 0.01
 CONF_VOICE_MODEL = "voice_model"
 CONF_NOISE_SUPPRESSION = "voice_noise_suppression"
 CONF_ECHO_CANCELLATION = "voice_echo_cancellation"
+LOGGER = logging.getLogger(__name__)
 
 
 class VoiceStreamError(RuntimeError):
@@ -137,12 +139,19 @@ async def async_voice_session(hass, model_id, microphone, writer, *, on_playback
 async def _relay(ws, microphone, speaker, writer, on_playback):
     async def upload():
         async for frame in microphone:
-            await ws.send_bytes(frame)
+            try:
+                await ws.send_bytes(frame)
+            except (ClientConnectionError, ConnectionResetError):
+                await ws.close()
+                return
 
     upload_task = asyncio.create_task(upload())
 
     async def download():
         async for message in ws:
+            if message.type == WSMsgType.ERROR:
+                LOGGER.debug("Realtime Voice connection ended: %s", ws.exception())
+                return
             if message.type == WSMsgType.BINARY:
                 speaker.push(message.data)
                 continue
@@ -158,7 +167,6 @@ async def _relay(ws, microphone, speaker, writer, on_playback):
                 await speaker.finish()
                 await ws.send_json({"type": "playback_finished"})
                 return
-        raise VoiceStreamError(f"Realtime Voice disconnected (code {ws.close_code})")
 
     download_task = asyncio.create_task(download())
     playback_task = asyncio.create_task(speaker.play(writer, on_playback))

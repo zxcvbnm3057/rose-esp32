@@ -30,7 +30,8 @@ def voice(monkeypatch):
     return module
 
 
-def test_selected_model_receives_pcm_and_playback_finishes_before_ack(voice):
+@pytest.mark.parametrize("remote_disconnect", [False, True])
+def test_selected_model_handles_playback_or_remote_disconnect(voice, remote_disconnect):
     async def run():
         events = []
         microphone_frame = b"\x05\x00" * 160
@@ -46,6 +47,9 @@ def test_selected_model_receives_pcm_and_playback_finishes_before_ack(voice):
             events.append(await ws.receive_json())
             await ws.send_json({"type": "ready", "output_rate": 24000, "format": "pcm_s16le"})
             events.append(await ws.receive_bytes())
+            if remote_disconnect:
+                await ws.close(code=1001)
+                return ws
             await ws.send_bytes(b"\x04\x00" * 250)
             await ws.send_json({"type": "session_ending"})
             await ws.send_json({"type": "session_ended"})
@@ -80,6 +84,9 @@ def test_selected_model_receives_pcm_and_playback_finishes_before_ack(voice):
         assert events[0] == {"type": "start", "model_id": "kitchen", "input_rate": 16000,
                              "format": "pcm_s16le", "mode": "vad"}
         assert events[1] == microphone_frame
+        if remote_disconnect:
+            assert len(events) == 2
+            return
         ack, played = events[2]
         assert ack == {"type": "playback_finished"}
         assert len(played) == 2
@@ -124,7 +131,9 @@ def satellite_module(voice, monkeypatch):
 
     stub("homeassistant.components", wake_word=None)
     stub("homeassistant.components.assist_pipeline", async_get_pipeline=None)
-    stub("homeassistant.components.assist_pipeline.audio_enhancer", MicroVadSpeexEnhancer=None)
+    stub("homeassistant.components.assist_pipeline.audio_enhancer", MicroVadSpeexEnhancer=lambda *_: SimpleNamespace(
+        enhance_chunk=lambda *_: SimpleNamespace(speech_probability=1.0),
+    ))
     stub("homeassistant.components.assist_satellite", AssistSatelliteConfiguration=None,
          AssistSatelliteEntity=AssistSatelliteEntity)
     stub("homeassistant.components.assist_satellite.entity", AssistSatelliteState=SimpleNamespace(IDLE="idle"))
@@ -159,11 +168,14 @@ def make_satellite(module):
     return satellite
 
 
-def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module):
+def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module, monkeypatch):
     module = satellite_module
+    monkeypatch.setattr(module, "async_verify_wake_word", AsyncMock(return_value=b""))
 
     async def run():
         satellite = make_satellite(module)
+        satellite.hass = None
+        satellite.entity_id = "assist_satellite.kitchen"
         provider_ready = asyncio.Event()
 
         async def detect(microphone, word_id):
@@ -171,7 +183,7 @@ def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module
             provider_ready.set()
             frame, _ = await anext(microphone)
             assert frame == pcm
-            return SimpleNamespace(wake_word_phrase="Hey Jarvis", wake_word_id=word_id)
+            return SimpleNamespace(wake_word_phrase="Hey Jarvis", wake_word_id=word_id, timestamp=0)
 
         detector = (SimpleNamespace(available=True, async_process_audio_stream=detect), "jarvis")
         satellite._available_detector = lambda: detector
@@ -275,6 +287,58 @@ def test_manual_conversation_interrupts_and_resumes_standby(satellite_module):
         finally:
             router.cancel()
             await asyncio.gather(router, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_vad_keeps_speech_onset_and_is_independent_per_satellite(satellite_module):
+    first = satellite_module.WakeAudio()
+    second = satellite_module.WakeAudio()
+    frame = b"\x01\x00" * 160
+    assert first.feed((frame, 10), 0.0) == ()
+    assert first.feed((frame, 20), 0.9) == ((frame, 10), (frame, 20))
+    assert second.feed((frame, 20), 0.0) == ()
+    assert first.feed((frame, 30), 0.0) == ((frame, 30),)
+    first.sent(10)
+    first.sent(40)
+    assert first.detection_end(10) == 50
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_verification_sends_bounded_audio_and_trims_confirmed_wake(satellite_module, monkeypatch, accepted):
+    module = importlib.import_module(f"{satellite_module.__package__}.wake_verification")
+
+    class WakeWordAccepted:
+        wake_word_audio_ms = 20
+
+    async def run():
+        pcm = b"\x01\x00" * 160
+        command = b"\x02\x00" * 160
+        microphone = satellite_module.MicrophoneFrames()
+        for index in range(40):
+            microphone.put_nowait((command, 20 + index * 10))
+
+        async def start(_hass, request, audio):
+            assert request.satellite_id == "assist_satellite.kitchen"
+            assert request.wake_word_phrase == "Hey Jarvis"
+            assert request.wake_word_audio_ms == 20
+            assert [frame async for frame in audio] == [pcm] * 2 + [command] * 40
+            return verification
+
+        verification = SimpleNamespace(
+            async_wake_word=AsyncMock(return_value=WakeWordAccepted() if accepted else object()),
+            async_close=AsyncMock(),
+        )
+        monkeypatch.setattr(module, "voice_support", SimpleNamespace(
+            AudioRunRequest=SimpleNamespace, WakeWordAccepted=WakeWordAccepted,
+            async_verifies_wake_word=lambda *_: True, async_start_run=start,
+        ))
+        result = SimpleNamespace(wake_word_phrase="Hey Jarvis", queued_audio=None)
+        buffered = await module.async_verify_wake_word(
+            None, "assist_satellite.kitchen", result, [(pcm, 0), (pcm, 10)], microphone,
+        )
+        assert buffered == (command * 40 if accepted else None)
+        verification.async_close.assert_awaited_once()
 
     asyncio.run(run())
 
