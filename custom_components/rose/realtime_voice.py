@@ -117,7 +117,7 @@ class SpeakerStream:
         self._drained.set()
 
 
-async def async_voice_session(hass, model_id, microphone, writer, *, on_playback=None):
+async def async_voice_session(hass, model_id, microphone, writer, *, on_playback=None, debug=None):
     url = _base_url(hass).with_path("/api/realtime_voice/ws")
     try:
         async with asyncio.timeout(1830):
@@ -131,12 +131,14 @@ async def async_voice_session(hass, model_id, microphone, writer, *, on_playback
                 if (ready["type"] != "ready" or ready.get("format") != "pcm_s16le"
                         or type(rate) is not int or not 8000 <= rate <= 96000):
                     raise VoiceStreamError("Invalid Realtime Voice ready event")
-                await _relay(ws, microphone, SpeakerStream(rate), writer, on_playback)
+                if debug is not None:
+                    debug.rates["output"] = rate
+                await _relay(ws, microphone, SpeakerStream(rate), writer, on_playback, debug)
     except (ClientError, OSError, TimeoutError) as exc:
         raise VoiceStreamError(f"Realtime Voice connection failed: {exc!s}") from exc
 
 
-async def _relay(ws, microphone, speaker, writer, on_playback):
+async def _relay(ws, microphone, speaker, writer, on_playback, debug):
     async def upload():
         async for frame in microphone:
             try:
@@ -144,6 +146,8 @@ async def _relay(ws, microphone, speaker, writer, on_playback):
             except (ClientConnectionError, ConnectionResetError):
                 await ws.close()
                 return
+            if debug is not None:
+                debug.recording("input", frame)
 
     upload_task = asyncio.create_task(upload())
 
@@ -154,8 +158,12 @@ async def _relay(ws, microphone, speaker, writer, on_playback):
                 return
             if message.type == WSMsgType.BINARY:
                 speaker.push(message.data)
+                if debug is not None:
+                    debug.recording("output", message.data)
                 continue
             event = _event(message)
+            if debug is not None:
+                debug.event(event)
             if event["type"] == "clear_audio":
                 speaker.clear()
             elif event["type"] == "turn_done":

@@ -50,7 +50,7 @@ from .const import (
 from .coordinator import RoseCoordinator
 from .device_groups import prepare_device_registry
 from .direct_client import RoseDirectClient
-from .microphone_recording import MicrophoneRecordingView
+from .microphone_recording import MicrophoneRecordingView, VoiceDebugPlaybackView
 from .ports import apply_uart_changes, audio_pins, uart_bindings
 
 LOGGER = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ LOGGER = logging.getLogger(__name__)
 FRONTEND_URL = "/rose_frontend"
 FRONTEND_PATH = Path(__file__).parent / "www"
 FRONTEND_CARD_PATH = FRONTEND_PATH / "rose-climate-remote-card.js"
+RECORDINGS_MODULE_PATH = FRONTEND_PATH / "rose-recordings.js"
 FRONTEND_MODULE_URL = (
     f"{FRONTEND_URL}/{FRONTEND_CARD_PATH.name}?v={FRONTEND_CARD_PATH.stat().st_mtime_ns}"
 )
@@ -102,9 +103,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     )
     add_extra_js_url(hass, FRONTEND_MODULE_URL)
     hass.http.register_view(MicrophoneRecordingView)
+    hass.http.register_view(VoiceDebugPlaybackView)
     await async_register_panel(
         hass, RECORDINGS_PANEL, "rose-recordings",
-        module_url=f"{FRONTEND_URL}/rose-recordings.js",
+        module_url=f"{FRONTEND_URL}/{RECORDINGS_MODULE_PATH.name}?v={RECORDINGS_MODULE_PATH.stat().st_mtime_ns}",
         require_admin=True,
     )
     return True

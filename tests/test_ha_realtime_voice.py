@@ -34,12 +34,13 @@ def voice(monkeypatch):
 
 
 @pytest.mark.parametrize("remote_disconnect", [False, True])
-def test_selected_model_handles_playback_or_remote_disconnect(voice, remote_disconnect):
+def test_selected_model_handles_playback_or_remote_disconnect(voice, satellite_module, remote_disconnect):
     async def run():
         events = []
         microphone_frame = b"\x05\x00" * 160
         speaker_frames = []
         references = []
+        debug = satellite_module.VoiceDebugSession(16000)
 
         async def status(_request):
             return web.json_response({"models": [{"id": "kitchen", "title": "Kitchen"}]})
@@ -54,6 +55,7 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, remote_disc
                 await ws.close(code=1001)
                 return ws
             await ws.send_bytes(b"\x04\x00" * 250)
+            await ws.send_json({"type": "assistant_text", "response_id": "reply", "text": "Hello"})
             await ws.send_json({"type": "session_ending"})
             await ws.send_json({"type": "session_ended"})
             events.append((await ws.receive_json(), list(speaker_frames)))
@@ -79,7 +81,7 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, remote_disc
                 assert await voice.async_voice_models(hass) == {"kitchen": "Kitchen"}
                 writer = SimpleNamespace(write=speaker_frames.append, drain=drain)
                 await asyncio.wait_for(voice.async_voice_session(
-                    hass, "kitchen", microphone(), writer, on_playback=references.append,
+                    hass, "kitchen", microphone(), writer, on_playback=references.append, debug=debug,
                 ), 3)
         finally:
             await runner.cleanup()
@@ -87,10 +89,14 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, remote_disc
         assert events[0] == {"type": "start", "model_id": "kitchen", "input_rate": 16000,
                              "format": "pcm_s16le", "mode": "vad"}
         assert events[1] == microphone_frame
+        assert debug.audio["input"] == microphone_frame
+        assert debug.rates["output"] == 24000
         if remote_disconnect:
             assert len(events) == 2
             return
         ack, played = events[2]
+        assert debug.audio["output"] == b"\x04\x00" * 250
+        assert debug.snapshot()["text"] == [{"role": "assistant", "text": "Hello", "partial": False}]
         assert ack == {"type": "playback_finished"}
         assert len(played) == 2
         assert played[0] == b"\x04\x00" * 160
@@ -313,6 +319,54 @@ def test_microphone_recording_requires_admin_and_serves_wav(satellite_module, mo
     with wave.open(io.BytesIO(response.body)) as audio:
         assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16000)
         assert audio.readframes(audio.getnframes()) == pcm
+
+    satellites = [make_satellite(satellite_module), make_satellite(satellite_module)]
+    captures = []
+    for index, satellite in enumerate(satellites):
+        capture = satellite_module.VoiceDebugSession(16000)
+        capture.recording("input", pcm)
+        capture.event({"type": "user_text_partial", "item_id": "turn", "text": "turn"})
+        capture.event({"type": "user_text", "item_id": "turn", "text": "turn on"})
+        capture.event({"type": "assistant_text", "response_id": "answer", "text": "Done"})
+        captures.append(capture)
+        satellite._runtime.update(satellite=satellite, microphone_recording=pcm, voice_debug=capture,
+                                  voice_wake={"phrase": "Hey Jarvis", "status": "confirmed"})
+        app["hass"].data[module.DOMAIN][str(index)] = satellite._runtime
+        assert capture.snapshot()["tracks"]["input"]["bitrate"] == len(pcm) * 8
+        assert [item["text"] for item in capture.snapshot()["text"]] == ["turn on", "Done"]
+
+    request["user"].is_admin = False
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(view.delete(request))
+    assert all(capture.audio["input"] for capture in captures)
+    request["user"].is_admin = True
+    assert asyncio.run(view.delete(request)).status == 204
+    for satellite, capture in zip(satellites, captures):
+        assert satellite._runtime == {"satellite": satellite}
+        capture.recording("input", pcm)
+        capture.event({"type": "user_text", "item_id": "turn", "text": "still talking"})
+        assert not capture.audio["input"] and not capture.text
+        assert capture.active
+
+    target = satellites[0]
+    target.async_play_debug_audio = AsyncMock()
+    filename = io.BytesIO()
+    with wave.open(filename, "wb") as audio:
+        audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        audio.writeframes(pcm)
+
+    async def upload(_size):
+        yield filename.getvalue()
+
+    request.content = SimpleNamespace(iter_chunked=upload)
+    playback = module.VoiceDebugPlaybackView()
+    request["user"].is_admin = False
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(playback.post(request, "0"))
+    target.async_play_debug_audio.assert_not_awaited()
+    request["user"].is_admin = True
+    assert asyncio.run(playback.post(request, "0")).status == 204
+    target.async_play_debug_audio.assert_awaited_once_with(pcm, 24000)
 
 
 def test_manual_conversation_opens_audio_only_for_the_session(satellite_module):

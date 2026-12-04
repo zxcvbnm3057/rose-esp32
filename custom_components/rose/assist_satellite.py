@@ -35,6 +35,7 @@ from .realtime_voice import (
     async_voice_session,
 )
 from .wake_verification import WakeAudio, async_verify_wake_word
+from .voice_debug import VoiceDebugSession
 
 LOGGER = logging.getLogger(__name__)
 MICROPHONE_TEST_SECONDS = 10
@@ -229,6 +230,52 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         )))
         await speaker.play(writer, on_playback, queued_only=True)
 
+    async def async_play_debug_audio(self, pcm: bytes, rate: int) -> None:
+        self._require_audio_enabled()
+        if (self.state != AssistSatelliteState.IDLE or self._speaker_test.locked()
+                or self._opening_audio or self._manual_conversation):
+            raise HomeAssistantError("The ESP32 audio stream is busy")
+        speaker = SpeakerStream(rate)
+        speaker.push(pcm)
+        speaker.flush()
+        generation = self._client.voice_generation
+
+        def check_playback(_frame):
+            if self._removing or generation != self._client.voice_generation:
+                raise HomeAssistantError("ESP32 audio connection changed")
+            self._require_audio_enabled()
+
+        async with self._speaker_test:
+            try:
+                if self._live_speaker is not None:
+                    writer, reference = self._live_speaker
+
+                    def on_playback(frame):
+                        check_playback(frame)
+                        if reference is not None:
+                            reference(frame)
+
+                    await speaker.play(writer, on_playback, queued_only=True)
+                else:
+                    async with self._client.live_audio(self._entry.data[CONF_TOKEN]) as (reader, writer):
+                        async def drain_capture():
+                            while await reader.read(FRAME_BYTES):
+                                pass
+                            raise HomeAssistantError("ESP32 audio stream disconnected")
+
+                        drain = asyncio.create_task(drain_capture())
+                        playback = asyncio.create_task(speaker.play(writer, check_playback, queued_only=True))
+                        try:
+                            done, _ = await asyncio.wait((drain, playback), return_when=asyncio.FIRST_COMPLETED)
+                            for task in done:
+                                task.result()
+                        finally:
+                            drain.cancel()
+                            playback.cancel()
+                            await asyncio.gather(drain, playback, return_exceptions=True)
+            finally:
+                self._work_requested.set()
+
     async def async_test_microphone(self):
         self._require_audio_enabled()
         if self._mic_deadline:
@@ -245,6 +292,16 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._mic_test_timer = loop.call_later(MICROPHONE_TEST_SECONDS, self._end_microphone_test)
         self.coordinator.async_update_listeners()
         self._work_requested.set()
+
+    @callback
+    def async_clear_voice_debug(self):
+        self._mic_recording.clear()
+        self._end_microphone_test(notify=False)
+        for key in ("microphone_test", "microphone_recording", "voice_wake"):
+            self._runtime.pop(key, None)
+        if (debug := self._runtime.pop("voice_debug", None)) is not None:
+            debug.discard()
+        self.coordinator.async_update_listeners()
 
     def _end_microphone_test(self, *, notify=True):
         if self._mic_test_timer is None:
@@ -354,6 +411,8 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 result = await provider.async_process_audio_stream(audio, word_id)
             if result is None:
                 raise VoiceStreamError("The wake word provider stopped listening")
+            wake = {"phrase": result.wake_word_phrase or result.wake_word_id, "status": "detected"}
+            self._runtime["voice_wake"] = wake
             if self._mic_deadline or self._speaker_test.locked() or self._manual_conversation:
                 return result, None
             try:
@@ -364,6 +423,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             except (HomeAssistantError, OSError, TimeoutError, VoiceStreamError) as exc:
                 LOGGER.warning("Rose satellite %s wake verification failed: %s", self.entity_id, exc)
                 command = None
+            wake["status"] = "confirmed" if command is not None else "unconfirmed"
             return result, command
 
         while True:
@@ -441,8 +501,10 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 yield frame
 
         self._set_state(AssistSatelliteState.LISTENING)
+        debug = self._runtime["voice_debug"] = VoiceDebugSession(PCM_RATE)
         try:
             async with aclosing(command_audio()) as command:
-                await async_voice_session(self.hass, self._model_id, command, writer, on_playback=on_playback)
+                await async_voice_session(self.hass, self._model_id, command, writer, on_playback=on_playback, debug=debug)
         finally:
+            debug.active = False
             self.tts_response_finished()
