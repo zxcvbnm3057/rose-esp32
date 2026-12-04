@@ -125,9 +125,16 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._update_worker()
         super()._handle_coordinator_update()
 
+    @property
+    def _stopping(self) -> bool:
+        """True once the entity is unloaded or Home Assistant is shutting down."""
+        hass = getattr(self, "hass", None)
+        return getattr(self, "_removing", False) or not getattr(hass, "is_running", True)
+
     @callback
     def _update_worker(self):
-        wanted = not self._removing and self._configured and self._client.audio_ready and self._client.audio_requested
+        wanted = (not self._stopping and self._configured
+                  and self._client.audio_ready and self._client.audio_requested)
         generation = self._client.voice_generation
         if self._task:
             if not wanted or self._generation != generation:
@@ -144,10 +151,13 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     @callback
     def _worker_done(self, task):
-        if self._task is task:
-            self._task = None
-            if task.cancelled():
-                self._update_worker()
+        if self._task is not task:
+            return
+        self._task = None
+        if not task.cancelled() and (exception := task.exception()) is not None:
+            LOGGER.warning("Rose satellite %s audio worker failed: %s", self.entity_id, exception)
+        if task.cancelled() and not self._stopping:
+            self._update_worker()
 
     def _wake_detector(self):
         pipeline = async_get_pipeline(self.hass)
@@ -168,7 +178,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     async def _listen(self):
         last_error = None
-        while True:
+        while not self._stopping:
             self._work_requested.clear()
             detector = self._available_detector()
             manual = self._manual_conversation
@@ -186,7 +196,8 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                     self._opening_audio = False
                     self.coordinator.async_update_listeners()
                     await self._stream(reader, writer, enhancer, echo, on_playback, detector)
-            except (RoseApiError, HomeAssistantError, VoiceStreamError, OSError, EOFError, TimeoutError, ValueError) as exc:
+            except (RoseApiError, HomeAssistantError, VoiceStreamError, RuntimeError, OSError, EOFError,
+                    TimeoutError, ValueError) as exc:
                 if manual and self._manual_conversation:
                     self._manual_conversation = False
                     self._manual_requested.clear()
