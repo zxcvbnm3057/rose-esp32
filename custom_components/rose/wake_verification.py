@@ -11,7 +11,7 @@ try:
 except ImportError:
     voice_support = None  # Home Assistant before 2026.12.
 
-from .realtime_voice import FRAME_BYTES, VoiceStreamError
+from .rose_assistant import FRAME_BYTES, VoiceStreamError
 
 FRAME_MS = 10
 REFERENCE_FRAMES = 200

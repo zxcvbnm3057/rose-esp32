@@ -6,7 +6,7 @@ from homeassistant import config_entries
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
 
 from .const import satellite_subentry_id
-from .realtime_voice import CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION, CONF_VOICE_MODEL, VoiceStreamError, async_voice_models
+from .rose_assistant import CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION, CONF_VOICE_MODEL, VoiceStreamError, async_voice_models
 
 
 class RoseVoiceOptions(config_entries.OptionsFlow):

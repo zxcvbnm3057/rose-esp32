@@ -24,7 +24,7 @@ from .client import RoseApiError
 from .const import CONF_TOKEN, DOMAIN, satellite_device_info, satellite_subentry_id, scoped_id
 from .echo_cancellation import EchoCanceller
 from .ports import AUDIO_PINS, audio_pins
-from .realtime_voice import (
+from .rose_assistant import (
     CONF_ECHO_CANCELLATION,
     CONF_NOISE_SUPPRESSION,
     CONF_VOICE_MODEL,
