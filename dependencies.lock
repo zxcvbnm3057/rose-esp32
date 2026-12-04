@@ -34,7 +34,7 @@ dependencies:
       require: private
       version: '*'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     targets:
     - esp32
@@ -119,8 +119,9 @@ dependencies:
       type: idf
     version: 5.5.3
 direct_dependencies:
+- espressif/esp-dl
 - espressif/esp-sr
 - espressif/mdns
-manifest_hash: 03e98fe0416182dc4df34ed96af66621f511164636b32aef609ba6ca2dea9482
+manifest_hash: 2ea1e4b0348d35363cf1961a671c40920564ac5e8b0f1b7a1b557681034cc618
 target: esp32c6
 version: 2.0.0

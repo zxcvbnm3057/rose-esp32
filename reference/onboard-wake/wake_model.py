@@ -13,6 +13,8 @@ component = project / "managed_components" / "espressif__esp-sr"
 sdkconfig = project / f"sdkconfig.{env.subst('$PIOENV')}"
 partition_table = project / env.BoardConfig().get("build.partitions")
 model_name = env.GetProjectOption("custom_wake_model")
+if env.BoardConfig().get("build.mcu") == "esp32c6" and not model_name.startswith("wn9s_"):
+    raise RuntimeError("Rose ESP32-C6 requires a low-memory WakeNet9s (wn9s_*) model")
 with partition_table.open() as table:
     _, _, _, address, size, *_ = next(
         row for row in csv.reader(table, skipinitialspace=True) if row and row[0] == "model"
@@ -21,8 +23,7 @@ with partition_table.open() as table:
 
 def pack_model(target, source, env):
     packer = component / "model" / "movemodel.py"
-    # ESP-SR's C6 Kconfig hides standard WakeNet9 models, although its library
-    # includes the engine. Select the model explicitly for the packaging step.
+    # Select the PlatformIO model explicitly for the packaging step.
     settings = '\n'.join(line for line in sdkconfig.read_text(encoding="utf-8").splitlines()
                          if not line.startswith(("CONFIG_SR_WN_", "CONFIG_ESP_SR_EXTERNAL_MODEL_PATH=")))
     settings += f"\nCONFIG_SR_WN_{model_name.upper()}=y\n"

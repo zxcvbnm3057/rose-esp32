@@ -2,6 +2,7 @@
 import os
 import json
 import time
+from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
@@ -192,6 +193,31 @@ def test_ws_role_app_can_signal_rx(ws_client, mock_bridge):
         resp = _ws_expect_cmd_result(ws)
         assert resp["success"] is True
         assert "edges" in resp["data"]
+
+
+@pytest.mark.skipif(_is_real(), reason="Uses a mocked audio binding command")
+def test_ws_audio_binding_requires_console_and_encodes_right_slot(ws_client, mock_bridge, monkeypatch):
+    from src.services import bridge_service
+
+    pins = {"rx_bclk": 0, "rx_ws": 1, "rx_data": 7, "tx_bclk": 11, "tx_ws": 2, "tx_data": 10}
+    payload = bytes([0, 1, 7, 11, 2, 10, 1])
+    bind = AsyncMock()
+    monkeypatch.setattr(bridge_service, "bind_audio", bind)
+    monkeypatch.setattr(bridge_service, "audio_binding", lambda: payload)
+    command = {"type": "cmd", "op": "audio_bind", "request_id": "audio-1", "rx_slot": "right", **pins}
+
+    with ws_client.websocket_connect("/ws?role=app") as ws:
+        ws.send_json(command)
+        assert _ws_expect_cmd_result(ws)["success"] is False
+    bind.assert_not_awaited()
+
+    with ws_client.websocket_connect("/ws?role=console") as ws:
+        ws.send_json(command)
+        result = _ws_expect_cmd_result(ws)
+        assert result["request_id"] == "audio-1"
+        assert result["success"] is True
+        assert result["data"] == {"pins": pins, "rx_slot": "right"}
+    bind.assert_awaited_once_with(payload)
 
 
 def test_ws_role_console_can_control(ws_client, mock_bridge):

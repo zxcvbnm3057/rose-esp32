@@ -6,7 +6,8 @@ export function useWebSocket() {
     const wsRef = useRef<WebSocket | null>(null);
     const reconnectTimer = useRef<ReturnType<typeof setTimeout>>();
     const mountedRef = useRef(true);
-    const store = useDeviceStore();
+    const nextRequestId = useRef(0);
+    const pending = useRef(new Map<string, (message?: { success: boolean; data?: unknown; error?: string }) => void>());
 
     const connect = useCallback(() => {
         if (!mountedRef.current) return;
@@ -19,21 +20,29 @@ export function useWebSocket() {
         };
 
         ws.onclose = (ev) => {
+            if (!mountedRef.current || wsRef.current !== ws) return;
+            for (const finish of pending.current.values()) finish();
             // Connection_change from bridge monitor is the primary source,
             // but as a fallback: if WS drops unexpectedly, mark disconnected.
             if (ev.code !== 4001) {
-                store.setConnected(false);
+                useDeviceStore.getState().setConnected(false);
             }
-            if (mountedRef.current && ev.code !== 4001 && wsRef.current === ws) {
+            if (ev.code !== 4001) {
                 clearTimeout(reconnectTimer.current);
-                reconnectTimer.current = setTimeout(connect, 3000);
+                reconnectTimer.current = setTimeout(connect, 1000);
             }
         };
 
         ws.onmessage = (e) => {
+            if (wsRef.current !== ws) return;
             try {
                 const msg = JSON.parse(e.data);
+                const store = useDeviceStore.getState();
+                if (!store.connected && typeof msg.type === 'string' && msg.type.startsWith('ble_')) return;
                 switch (msg.type) {
+                    case 'cmd_result':
+                        pending.current.get(msg.request_id)?.(msg);
+                        break;
                     case 'hardware_config':
                         store.setHardwareConfig(msg.data as HardwareConfig);
                         store.setSyncing(false);
@@ -55,6 +64,11 @@ export function useWebSocket() {
                     }
                     case 'connection_change':
                         store.setConnected(msg.connected as boolean);
+                        break;
+                    case 'audio_wake_test':
+                        if (typeof msg.phrase === 'string' && typeof msg.timestamp === 'number') {
+                            store.addWakeLog({ phrase: msg.phrase, timestamp: msg.timestamp });
+                        }
                         break;
                     case 'kicked':
                         store.setConnected(false);
@@ -235,6 +249,7 @@ export function useWebSocket() {
         connect();
         return () => {
             mountedRef.current = false;
+            for (const finish of pending.current.values()) finish();
             clearTimeout(reconnectTimer.current);
             const ws = wsRef.current;
             if (ws) { ws.onclose = null; wsRef.current = null; ws.close(); }
@@ -245,5 +260,25 @@ export function useWebSocket() {
         if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'cmd', op, ...params }));
     }, []);
 
-    return { sendCommand };
+    const requestCommand = useCallback((op: string, params: Record<string, unknown>) => new Promise<unknown>((resolve, reject) => {
+        const ws = wsRef.current;
+        if (ws?.readyState !== WebSocket.OPEN) {
+            reject(new Error('控制连接未就绪'));
+            return;
+        }
+        const requestId = String(++nextRequestId.current);
+        const timer = setTimeout(() => {
+            pending.current.delete(requestId);
+            reject(new Error('等待板子确认超时'));
+        }, 8000);
+        pending.current.set(requestId, (message) => {
+            clearTimeout(timer);
+            pending.current.delete(requestId);
+            if (message?.success) resolve(message.data);
+            else reject(new Error(message?.error || '控制连接已断开'));
+        });
+        ws.send(JSON.stringify({ type: 'cmd', op, ...params, request_id: requestId }));
+    }), []);
+
+    return { sendCommand, requestCommand };
 }

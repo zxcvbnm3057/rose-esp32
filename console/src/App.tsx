@@ -3,6 +3,7 @@ import { Header } from './components/layout/Header';
 import { ChipView } from './components/chip/ChipView';
 import { PinConfigSheet } from './components/panels/PinConfigSheet';
 import { StatusPanel } from './components/panels/StatusPanel';
+import { AudioPanel } from './components/panels/AudioPanel';
 import { WaveformPanel } from './components/panels/WaveformPanel';
 import { UartConsole } from './components/panels/UartConsole';
 import { CustomCmdEditor } from './components/custom-cmds/CustomCmdEditor';
@@ -12,10 +13,10 @@ import { api } from './services/api';
 import { useDeviceStore } from './stores/deviceStore';
 import type { HardwareConfig } from './types';
 
-type RightTab = 'status' | 'customCmds';
+type RightTab = 'status' | 'audio' | 'customCmds';
 
 export default function App() {
-  useWebSocket();
+  const { requestCommand } = useWebSocket();
   const setConfig = useDeviceStore((s) => s.setHardwareConfig);
   const selectedGpio = useDeviceStore((s) => s.selectedGpio);
 
@@ -89,6 +90,9 @@ export default function App() {
                 >
                   设备状态
                 </button>
+                <button onClick={() => setRightTab('audio')} className={`flex-1 py-2 text-xs font-medium ${
+                  rightTab === 'audio' ? 'text-blue-400 border-b-2 border-blue-400 bg-gray-800' : 'text-gray-500 hover:text-gray-300'
+                }`}>I²S 音频</button>
                 <button
                   onClick={() => setRightTab('customCmds')}
                   className={`flex-1 py-2 text-xs font-medium ${
@@ -101,9 +105,12 @@ export default function App() {
                 </button>
               </div>
 
+              <div className={rightTab === 'audio' ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
+                <AudioPanel requestCommand={requestCommand} />
+              </div>
               {rightTab === 'status' ? (
                 <StatusPanel />
-              ) : (
+              ) : rightTab === 'customCmds' && (
                 <CustomCmdListPanel
                   onEdit={(slug) => setEditingSlug(slug)}
                   onCreate={() => setEditingSlug('')}

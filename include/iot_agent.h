@@ -44,9 +44,13 @@
 #define CMD_BLE_STOP_SCAN 0x54
 #define CMD_BLE_DELETE_BOND 0x55
 #define CMD_BLE_GET_BONDS 0x56
-#define CMD_AUDIO_CONFIG 0x70       // RX BCLK/WS/DATA, TX BCLK/WS/DATA; 0xFF triple absent, empty clears
+#define CMD_AUDIO_CONFIG 0x70       // Six GPIO bytes and optional RX slot (0 left, 1 right); empty clears
 #define CMD_AUDIO_ENABLE 0x71       // One byte (0 or 1)
 #define CMD_AUDIO_TEST_TONE 0x72    // Empty payload
+#define CMD_AUDIO_DEBUG 0x77        // 0 = tone, 1-10 = record seconds, 11/12 = wake test, 13/14 = live audio, 15 = wake recording
+#define EVENT_AUDIO_RECORD_DATA 0x78
+#define EVENT_AUDIO_RECORD_END 0x79
+#define EVENT_AUDIO_WAKE_TEST 0x7A
 #define CMD_VOICE_STOP_CAPTURE 0x73
 #define CMD_VOICE_PLAY_DATA 0x74
 #define CMD_VOICE_FINISH_PLAYBACK 0x75
@@ -500,6 +504,11 @@ extern uint32_t ble_rssi_interval_s;
 // Function prototypes
 void wifi_init_sta(void);
 void tcp_server_task(void *pvParameters);
+void audio_tcp_server_task(void *pvParameters);
+uint32_t audio_tcp_session(void);
+void audio_tcp_stop(uint32_t session);
+bool audio_tcp_capture(uint32_t session, const void *pcm, size_t bytes);
+bool audio_tcp_playback(uint32_t session, void *pcm, size_t bytes);
 void heartbeat_task(void *pvParameters);
 void command_dispatcher_task(void *pvParameters);
 void send_task(void *pvParameters);

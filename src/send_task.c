@@ -160,7 +160,7 @@ bool send_scoped_event(uint32_t connection_id, uint32_t voice_id, uint8_t opcode
                        const void *payload, size_t payload_size)
 {
     if (!connection_id || connection_id != tcp_connection_id() ||
-        ((opcode == EVENT_VOICE_CAPTURE_DATA || opcode == EVENT_VOICE_WAKE) &&
+        ((opcode == EVENT_VOICE_CAPTURE_DATA || opcode == EVENT_VOICE_WAKE || opcode == EVENT_AUDIO_RECORD_DATA) &&
          uxQueueSpacesAvailable(send_queue) <= QUEUE_SIZE / 2))
         return false;
 

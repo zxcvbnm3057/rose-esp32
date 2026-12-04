@@ -3,12 +3,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from queue import Empty, Queue
+import struct
 import time
 from typing import Optional, Any, Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from ..bridge.client import IoTAgentClient
 from ..bridge.connector import IoTAgentConnector
+from ..bridge.protocol import (
+    CMD_AUDIO_DEBUG, EVENT_AUDIO_RECORD_DATA, EVENT_AUDIO_RECORD_END, EVENT_AUDIO_WAKE_TEST,
+    IOT_ERR_RESOURCE_EXHAUSTED,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +28,15 @@ def _format_mac(raw: bytes) -> str:
 _client: Optional[IoTAgentClient] = None
 _executor = ThreadPoolExecutor(max_workers=4)
 _event_callback: Optional[Callable[[dict], None]] = None
+_audio_records: Queue | None = None
+_audio_pins: bytes | None = None
+_audio_generation = None
+_wake_test_generation = None
+
+
+def _audio_record_event(opcode, payload):
+    if (records := _audio_records) is not None:
+        records.put_nowait((opcode, payload))
 
 def get_client() -> IoTAgentClient:
     global _client
@@ -72,6 +87,11 @@ async def start_bridge():
         return cb
 
     handler = client.events  # use the client's own handler
+    for opcode in (EVENT_AUDIO_RECORD_DATA, EVENT_AUDIO_RECORD_END):
+        handler.register_callback(opcode, lambda payload, opcode=opcode: _audio_record_event(opcode, payload))
+    handler.register_callback(EVENT_AUDIO_WAKE_TEST, lambda payload: _bridge_event_handler({
+        "type": "audio_wake_test", "phrase": payload.decode("utf-8", errors="replace"), "timestamp": time.time(),
+    }))
     handler.register_callback(EVENT_GPIO_VALUE, make_callback("gpio_value"))
     handler.register_callback(EVENT_GPIO_EDGE, make_callback("gpio_edge"))
     handler.register_callback(EVENT_ADC_VALUE, make_callback("adc_value"))
@@ -193,6 +213,112 @@ def _run_sync(func, *args, **kwargs):
 
 
 # ── Convenient async wrappers ──────────────────────────────────
+
+def _audio_command(opcode: int, payload: bytes, action: str) -> int:
+    client = get_client()
+    cmd_id = client.commands.audio_command(opcode, payload)
+    if cmd_id is None:
+        raise RuntimeError(f"{action}失败：板子已断开")
+    response = client.events.wait_for_response(cmd_id, timeout=4)
+    if not client._check_ack(response):
+        code = getattr(response, "error_code", getattr(response, "err_code", None))
+        detail = f"固件错误 0x{code:02X}" if code is not None else "未收到固件确认"
+        raise RuntimeError(f"{action}失败：{detail}")
+    return cmd_id
+
+
+def _bind_audio(pins: bytes) -> None:
+    global _audio_pins, _audio_generation, _wake_test_generation
+    generation = get_client().server.generation
+    _audio_command(0x70, pins, "绑定 I²S" if pins else "解除 I²S 绑定")
+    _audio_pins = pins or None
+    _audio_generation = generation
+    _wake_test_generation = None
+
+
+async def bind_audio(pins: bytes) -> None:
+    await _run_sync(_bind_audio, pins)
+
+
+def audio_binding() -> bytes | None:
+    return _audio_pins
+
+
+def wake_test_active() -> bool:
+    return is_connected() and _wake_test_generation == get_client().server.generation
+
+
+def _set_wake_test(enabled: bool, record: bool = False) -> None:
+    global _wake_test_generation
+    if enabled:
+        if _audio_pins is None:
+            raise RuntimeError("请先绑定 I²S 引脚")
+        if _audio_generation != get_client().server.generation:
+            _bind_audio(_audio_pins)
+        if wake_test_active():
+            return
+    generation = get_client().server.generation
+    mode = (15 if record else 11) if enabled else 12
+    _audio_command(CMD_AUDIO_DEBUG, bytes([mode]), "启动唤醒测试" if enabled else "停止唤醒测试")
+    _wake_test_generation = generation if enabled else None
+
+
+async def set_wake_test(enabled: bool, record: bool = False) -> None:
+    await _run_sync(_set_wake_test, enabled, record)
+
+
+def _run_audio_debug(seconds: int) -> bytes:
+    global _audio_records
+    if _audio_pins is None:
+        raise RuntimeError("请先绑定 I²S 引脚")
+    if _audio_generation != get_client().server.generation:
+        _bind_audio(_audio_pins)
+    records = Queue()
+    if seconds:
+        _audio_records = records
+    try:
+        cmd_id = _audio_command(CMD_AUDIO_DEBUG, bytes([seconds]), "录音" if seconds else "播放测试音")
+        if not seconds:
+            time.sleep(0.4)
+            return b""
+        pcm = bytearray()
+        expected_frames = seconds * 100
+        deadline = time.monotonic() + seconds + 3
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                opcode, payload = records.get(timeout=remaining)
+            except Empty:
+                break
+            if len(payload) < 3 or int.from_bytes(payload[:2], "little") != cmd_id:
+                continue
+            if opcode == EVENT_AUDIO_RECORD_END:
+                if payload[2] or len(pcm) != expected_frames * 320:
+                    detail = "发送缓冲区拥堵" if payload[2] == IOT_ERR_RESOURCE_EXHAUSTED else f"固件状态 0x{payload[2]:02X}"
+                    raise RuntimeError(f"录音未采满：收到 {len(pcm) // 320}/{expected_frames} 帧，{detail}")
+                return bytes(pcm)
+            if len(payload) != 324 or struct.unpack_from("<H", payload, 2)[0] != len(pcm) // 320:
+                raise RuntimeError("录音数据帧丢失，请重试")
+            pcm.extend(payload[4:])
+        raise RuntimeError("未收到录音结束确认，请检查板子连接")
+    finally:
+        _audio_records = None
+
+
+async def run_audio_debug(seconds: int) -> bytes:
+    return await _run_sync(_run_audio_debug, seconds)
+
+
+async def set_live_audio(enabled: bool) -> None:
+    def configure():
+        if enabled:
+            if _audio_pins is None:
+                raise RuntimeError("请先绑定 I²S 引脚")
+            if _audio_generation != get_client().server.generation:
+                _bind_audio(_audio_pins)
+        _audio_command(CMD_AUDIO_DEBUG, bytes([13 if enabled else 14]), "实时音频")
+
+    await _run_sync(configure)
+
 
 async def gpio_config(gpio: int, mode: int, pull: int = 0, edge: int = 0) -> bool:
     return await _run_sync(get_client().configure_gpio, gpio, mode, pull, edge)

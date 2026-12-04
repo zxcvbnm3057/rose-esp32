@@ -17,6 +17,7 @@ export function ChipView() {
   const config = useDeviceStore((s) => s.hardwareConfig);
   const pinStates = useDeviceStore((s) => s.pinStates);
   const uartStates = useDeviceStore((s) => s.uartStates);
+  const audioBinding = useDeviceStore((s) => s.audioBinding);
   const selectGpio = useDeviceStore((s) => s.selectGpio);
   const selectedGpio = useDeviceStore((s) => s.selectedGpio);
   const uartPinPicker = useDeviceStore((s) => s.uartPinPicker);
@@ -24,6 +25,9 @@ export function ChipView() {
   const mismatchPins = useDeviceStore((s) => s.mismatchPins ?? new Set<number>());
 
   const [rotation, setRotation] = useState(() => getCookieRotation());
+  const audioRoles = useMemo(() => new Map(
+    Object.entries(audioBinding ?? {}).map(([role, gpio]) => [gpio, role.replace('_', ' ').toUpperCase()]),
+  ), [audioBinding]);
 
   const { top, bottom, left, right } = useMemo(() => {
     if (!config) return { top: [] as PinConfig[], bottom: [] as PinConfig[], left: [] as PinConfig[], right: [] as PinConfig[] };
@@ -46,10 +50,12 @@ export function ChipView() {
   const makeProps = (pin: typeof config.pins[number]) => {
     const fixed = isFixedPin(pin);
     const uartInfo = !fixed ? getUartForGpio(uartStates, pin.gpio) : null;
+    const audioRole = audioRoles.get(pin.gpio);
     return {
       config: pin,
       state: fixed ? undefined : pinStates[pin.gpio],
       uartRole: uartInfo?.role ?? null,
+      audioRole,
       selected: selectedGpio === pin.gpio,
       isPicking: uartPinPicker != null,
       locked: lockedPins.has(pin.gpio),
@@ -58,7 +64,7 @@ export function ChipView() {
       onClick: () => {
         if (fixed) return;
         if (uartPinPicker) {
-          if (!lockedPins.has(pin.gpio)) uartPinPicker.onPick(pin.gpio);
+          if (!audioRole && !lockedPins.has(pin.gpio)) uartPinPicker.onPick(pin.gpio);
         } else {
           selectGpio(pin.gpio);
         }

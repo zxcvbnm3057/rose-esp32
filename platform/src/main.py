@@ -14,6 +14,7 @@ from fastapi.exceptions import HTTPException
 from fastapi.staticfiles import StaticFiles
 
 from .api.router import api_router
+from .api.system import AudioTestPins, clear_audio_binding, set_audio_binding
 from .api.custom_cmd import public_router as custom_cmd_public_router
 from .ws.manager import manager
 from .services import bridge_service
@@ -56,7 +57,6 @@ _main_loop: asyncio.AbstractEventLoop | None = None
 _gpio_state_cache: dict[int, dict] = {}
 _uart_state_cache: dict[int, dict] = {}
 _ble_state_cache: dict = {}
-_last_heartbeat_time: float = 0  # For heartbeat timeout detection
 
 
 def _update_gpio_cache(gpio: int, update: dict):
@@ -164,10 +164,6 @@ def _on_bridge_event(event: dict):
             _update_gpio_cache(gpio, update)
             asyncio.run_coroutine_threadsafe(manager.broadcast(event), loop)
 
-        elif etype == "heartbeat":
-            global _last_heartbeat_time
-            _last_heartbeat_time = time.time()
-
         else:
             # Catch-all: events not handled above get broadcast raw
             asyncio.run_coroutine_threadsafe(manager.broadcast(event), loop)
@@ -178,17 +174,16 @@ async def _monitor_bridge():
     global _main_loop
     _main_loop = asyncio.get_running_loop()
     await bridge_service.start_bridge()
+    previous_generation = None
     was_connected = False
     while True:
-        await asyncio.sleep(2)
+        await asyncio.sleep(0.5)
         try:
             connected = bridge_service.is_connected()
-            # Heartbeat timeout: ESP32 sends hb every 10s; if silent >35s, mark disconnected
-            if connected and _last_heartbeat_time > 0 and (time.time() - _last_heartbeat_time) > 35:
-                logger.warning("Heartbeat timeout — marking disconnected")
-                connected = False
-            if connected != was_connected:
+            generation = bridge_service.get_client().server.generation if connected else None
+            if connected != was_connected or generation != previous_generation:
                 was_connected = connected
+                previous_generation = generation
                 await manager.broadcast({"type": "connection_change", "connected": connected, "timestamp": time.time()})
                 if connected:
                     from .config import load_hardware_config, get_pins
@@ -376,6 +371,9 @@ async def _handle_ws_command(ws: WebSocket, msg: dict):
     policy instead of silently inheriting permissive behavior.
     """
     op = msg.get("op", "")
+    response = {"type": "cmd_result", "op": op}
+    if isinstance(msg.get("request_id"), str):
+        response["request_id"] = msg["request_id"]
     role = manager.role_of(ws) or "app"
 
     async def _cmd_gpio_set() -> dict:
@@ -477,6 +475,12 @@ async def _handle_ws_command(ws: WebSocket, msg: dict):
         )
         return {"success": ok, "data": {"device_id": msg.get("device_id")}}
 
+    async def _cmd_audio_bind() -> dict:
+        return {"success": True, "data": await set_audio_binding(AudioTestPins.model_validate(msg))}
+
+    async def _cmd_audio_unbind() -> dict:
+        return {"success": True, "data": await clear_audio_binding()}
+
     # Explicit WS command registry: op -> (permission_class, handler)
     # read    : safe for business backends
     # control : mutates hardware state; console only
@@ -489,6 +493,8 @@ async def _handle_ws_command(ws: WebSocket, msg: dict):
         "uart_send": ("control", _cmd_uart_send),
         "thread_passthrough": ("control", _cmd_thread_passthrough),
         "gpio_set": ("control", _cmd_gpio_set),
+        "audio_bind": ("control", _cmd_audio_bind),
+        "audio_unbind": ("control", _cmd_audio_unbind),
     }
 
     allowed_by_role = {
@@ -499,8 +505,7 @@ async def _handle_ws_command(ws: WebSocket, msg: dict):
     try:
         if op not in command_registry:
             await ws.send_json({
-                "type": "cmd_result",
-                "op": op,
+                **response,
                 "success": False,
                 "error": f"Unknown or unsupported WS op: {op}",
             })
@@ -508,13 +513,14 @@ async def _handle_ws_command(ws: WebSocket, msg: dict):
             permission_class, handler = command_registry[op]
             if permission_class not in allowed_by_role.get(role, set()):
                 await ws.send_json({
-                    "type": "cmd_result",
-                    "op": op,
+                    **response,
                     "success": False,
                     "error": f"Operation '{op}' is not allowed for role '{role}'",
                 })
             else:
                 result = await handler()
-                await ws.send_json({"type": "cmd_result", "op": op, **result})
+                await ws.send_json({**response, **result})
+    except HTTPException as e:
+        await ws.send_json({**response, "success": False, "error": str(e.detail)})
     except Exception as e:
-        await ws.send_json({"type": "cmd_result", "op": op, "success": False, "error": str(e)})
+        await ws.send_json({**response, "success": False, "error": str(e)})

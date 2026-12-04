@@ -62,6 +62,7 @@ export function StatusPanel() {
   const refreshDevices = useCallback(async () => {
     try {
       const res = await api.bleInRange() as { data: { devices: { mac: string; rssi: number }[] } };
+      if (!useDeviceStore.getState().connected) return;
       setBleDevices(res.data.devices || []);
       useDeviceStore.getState().setBleState({
         ...useDeviceStore.getState().bleState,
@@ -218,7 +219,8 @@ export function StatusPanel() {
             )}
             <button
               onClick={refreshDevices}
-              className="py-1.5 px-2 bg-gray-700 hover:bg-gray-600 rounded text-xs"
+              disabled={!connected}
+              className="py-1.5 px-2 bg-gray-700 hover:bg-gray-600 disabled:opacity-40 rounded text-xs"
               title="刷新设备列表"
             >
               🔄
@@ -239,7 +241,7 @@ export function StatusPanel() {
           <div className="text-xs text-gray-500 max-h-48 overflow-y-auto border-t border-gray-700 pt-1.5">
             <div className="text-gray-600 mb-1">范围内设备</div>
             {bleDevices.length === 0 ? (
-              <div className="italic text-gray-700 py-1">暂无范围内设备</div>
+              <div className="italic text-gray-500 py-1">{connected ? '暂无范围内设备' : '板子未连接，无法读取蓝牙状态'}</div>
             ) : (
               bleDevices.map((p, i) => (
                 <div key={i} className="py-1 border-b border-gray-700 last:border-0">

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api } from '../services/api';
+import { api, type AudioPins } from '../services/api';
 import type { HardwareConfig, PinState, UartState } from '../types';
 
 export interface UartGpioInfo {
@@ -25,6 +25,11 @@ export interface EdgeEvent {
 }
 
 interface DeviceStore {
+    wakeLog: { phrase: string; timestamp: number; recordingSeconds?: number }[];
+    addWakeLog: (entry: { phrase: string; timestamp: number; recordingSeconds?: number }) => void;
+    clearWakeLog: () => void;
+    audioBinding: AudioPins | null;
+    setAudioBinding: (pins: AudioPins | null) => void;
     // Hardware config
     hardwareConfig: HardwareConfig | null;
     setHardwareConfig: (c: HardwareConfig) => void;
@@ -103,11 +108,20 @@ export const useDeviceStore = create<DeviceStore>((set) => ({
     setHardwareConfig: (c) => set({ hardwareConfig: c }),
 
     connected: false,
-    setConnected: (v) => set({ connected: v }),
+    setConnected: (v) => set(v ? { connected: true } : {
+        connected: false,
+        bleDevices: [],
+        bleState: { pairingEnabled: false, scanEnabled: false, deviceCount: 0 },
+    }),
 
     syncing: true,
     setSyncing: (v) => set({ syncing: v }),
 
+    wakeLog: [],
+    addWakeLog: (entry) => set((state) => ({ wakeLog: [...state.wakeLog.slice(-99), entry] })),
+    clearWakeLog: () => set({ wakeLog: [] }),
+    audioBinding: null,
+    setAudioBinding: (pins) => set({ audioBinding: pins }),
     pinStates: {},
     updatePin: (gpio, partial) =>
         set((s) => ({

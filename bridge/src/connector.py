@@ -8,6 +8,7 @@ import time
 from .server import IoTAgentServer, enable_keepalive
 
 LOGGER = logging.getLogger(__name__)
+MAX_RECONNECT_DELAY = 2.0
 
 
 class IoTAgentConnector(IoTAgentServer):
@@ -77,7 +78,7 @@ class IoTAgentConnector(IoTAgentServer):
                         self.device_id = device_id
                         self.generation += 1
                         self.client_socket = sock
-                        self.client_address = (self.host, self.port)
+                        self.client_address = sock.getpeername()
                         self.connected = True
                     delay = 0.5
                     self._client_handler(sock)
@@ -85,4 +86,4 @@ class IoTAgentConnector(IoTAgentServer):
                 LOGGER.debug("Rose TCP %s:%s: %s", self.host, self.port, exc)
             if self._stop.wait(delay):
                 break
-            delay = min(delay * 2, 15)
+            delay = min(delay * 2, MAX_RECONNECT_DELAY)

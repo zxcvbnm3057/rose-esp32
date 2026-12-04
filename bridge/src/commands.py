@@ -30,6 +30,9 @@ class CommandDispatcher:
                 self.next_cmd_id = 1
             return cmd_id
 
+    def audio_command(self, opcode: int, payload: bytes = b"") -> Optional[int]:
+        return self._send_command(opcode, payload)
+
     def _send_command(self, opcode: int, payload: bytes) -> Optional[int]:
         """Send a command and return command ID."""
         cmd_id = self._get_next_cmd_id()

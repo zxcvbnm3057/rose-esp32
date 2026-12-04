@@ -1,26 +1,34 @@
 const BASE = '/api/v1';
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+async function fetchResponse(url: string, options?: RequestInit): Promise<Response> {
     const res = await fetch(`${BASE}${url}`, {
         headers: { 'Content-Type': 'application/json' },
         ...options,
     });
     if (!res.ok) {
-        // 502/503 = device disconnected — update UI state
-        if (res.status === 502 || res.status === 503) {
-            try {
-                const { useDeviceStore } = await import('../stores/deviceStore');
-                useDeviceStore.getState().setConnected(false);
-            } catch { /* ignore */ }
-        }
         const body = await res.json().catch(() => ({}));
         const detail = body.error || body.detail || `HTTP ${res.status}`;
         throw new Error(detail);
     }
-    return res.json();
+    return res;
 }
 
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+    return (await fetchResponse(url, options)).json();
+}
+
+export type AudioPins = Record<'rx_bclk' | 'rx_ws' | 'rx_data' | 'tx_bclk' | 'tx_ws' | 'tx_data', number>;
+export type AudioBinding = { pins: AudioPins | null; rx_slot: 'left' | 'right' };
+
 export const api = {
+    getAudioBinding: () => request<AudioBinding>('/audio/binding'),
+    getWakeTest: () => request<{ active: boolean }>('/audio/wake-test'),
+    setWakeTest: (enabled: boolean) => request<{ active: boolean }>('/audio/wake-test', {
+        method: 'PUT', body: JSON.stringify({ enabled }),
+    }),
+    audioTestTone: () => request('/audio/test-tone', { method: 'POST' }),
+    recordAudio: async (seconds: number) =>
+        (await fetchResponse('/audio/record', { method: 'POST', body: JSON.stringify({ seconds }) })).blob(),
     // ── Hardware ──────────────────────────────────────
     getHardwareConfig: () => request<unknown>('/hardware/config'),
     getDeviceStatus: () => request<unknown>('/device/status'),

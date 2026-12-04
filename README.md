@@ -54,7 +54,9 @@ HACS 直接从仓库默认分支的 `custom_components/rose` 安装源码，不�
 
 语音卫星使用 16 kHz、有符号 16 位、单声道 PCM。
 
-麦克风默认读左声道、32 位 I²S 时隙，转换为 16 位 PCM 输出，无板端降噪。若麦克风的 L/R 选择脚接为右声道，设置 `ROSE_MIC_RIGHT_SLOT 1`。GPIO 不能与已有 UART、GPIO、ADC 或红外配置共用。接线示例见 [配置模板](include/config.TEMPLATE.h)。
+在控制台的 I²S 音频面板设置麦克风引脚和声道，再更新绑定。麦克风默认读左声道、32 位 I²S 时隙，转换为 16 位 PCM 输出，无板端降噪。GPIO 不能与已有 UART、GPIO、ADC 或红外配置共用。
+
+板载回声消除的编译开关为 `ROSE_LIVE_AEC`，默认值为 `0`。在本地 `include/config.h` 设为 `1` 后重新编译并刷写即可开启。参见 [配置模板](include/config.TEMPLATE.h)。
 
 每个卫星可以在 Rose 条目配置中独立开启 Home Assistant 回声消除，默认关闭。HA 以发给 ESP32 的播放 PCM 作为参考，在降噪前估计并扣除麦克风回声。即使固件启用了 `ROSE_LIVE_AEC=1`，HA 也会继续处理上行音频。滤波器覆盖约 300 毫秒的总延迟和回声路径，实际效果受网络抖动和扬声器缓冲影响。
 

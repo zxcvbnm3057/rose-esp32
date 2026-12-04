@@ -1,7 +1,6 @@
 #include "iot_agent.h"
 #include "config.h"
 #include "nvs_store.h"
-#include "wake_word.h"
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -108,6 +107,7 @@ void wifi_init_sta(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_LOGI(TAG, "WiFi init STA mode");
 }
 
@@ -187,8 +187,8 @@ void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(3000)); // Wait for WiFi to connect
 
     // Create tasks
-    wake_word_start();
     xTaskCreate(tcp_server_task, "tcp_server", 4096, NULL, 5, NULL);
+    xTaskCreate(audio_tcp_server_task, "audio_tcp", 4096, NULL, 4, NULL);
     xTaskCreate(command_dispatcher_task, "cmd_dispatch", 4096, NULL, 5, NULL);
     xTaskCreate(send_task, "send_task", 4096, NULL, 4, NULL);
     xTaskCreate(heartbeat_task, "heartbeat", 2048, NULL, 3, NULL);

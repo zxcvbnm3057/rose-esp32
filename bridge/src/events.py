@@ -35,6 +35,10 @@ class EventHandler:
 
     def handle_event(self, frame: MessageFrame) -> None:
         """Handle incoming event frame."""
+        if frame.payload and frame.payload[0] in (EVENT_AUDIO_RECORD_DATA, EVENT_AUDIO_RECORD_END, EVENT_AUDIO_WAKE_TEST):
+            for callback in self.event_callbacks.get(frame.payload[0], ()):
+                callback(frame.payload[1:])
+            return
         logger.debug(
             f"EventHandler got frame type={frame.msg_type}, cmd_id={frame.cmd_id}, length={frame.length}, payload={frame.payload.hex()}"
         )

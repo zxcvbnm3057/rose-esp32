@@ -1051,6 +1051,7 @@ void handle_command(msg_frame_t *frame, uint32_t connection_id)
     case CMD_AUDIO_CONFIG:
     case CMD_AUDIO_ENABLE:
     case CMD_AUDIO_TEST_TONE:
+    case CMD_AUDIO_DEBUG:
     {
         uint8_t error = IOT_ERR_INVALID_ARG;
         if (opcode == CMD_AUDIO_CONFIG)
@@ -1059,6 +1060,8 @@ void handle_command(msg_frame_t *frame, uint32_t connection_id)
             error = wake_word_enable_audio(frame->payload[1] == 1);
         else if (opcode == CMD_AUDIO_TEST_TONE && frame->length == 1)
             error = wake_word_play_test_tone();
+        else if (opcode == CMD_AUDIO_DEBUG && frame->length == 2)
+            error = wake_word_debug_audio(connection_id, cmd_id, frame->payload[1]);
 
         if (error)
             send_event(EVENT_ERROR, &(event_cmd_ack_t){cmd_id, 1, error, 0}, sizeof(event_cmd_ack_t));

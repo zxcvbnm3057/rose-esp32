@@ -9,6 +9,7 @@ interface Props {
   config: PinConfig;
   state?: PinState;
   uartRole?: 'tx' | 'rx' | null;
+  audioRole?: string;
   selected?: boolean;
   isPicking?: boolean;
   locked?: boolean;
@@ -19,22 +20,24 @@ interface Props {
 }
 
 export function PinPad(props: Props) {
-  const { config, state, uartRole, selected, isPicking, locked, mismatch, fixed, onClick, onContextMenu } = props;
+  const { config, state, uartRole, audioRole, selected, isPicking, locked, mismatch, fixed, onClick, onContextMenu } = props;
   const [hover, setHover] = useState(false);
   const isReserved = config.reserved;
   const clickable = !fixed && !isReserved;
-  const colors = getPinColors(fixed ? undefined : state, fixed || isReserved, uartRole);
+  const colors = audioRole ? { fill: '#164e63', border: '#22d3ee', text: '#cffafe' }
+    : getPinColors(fixed ? undefined : state, fixed || isReserved, uartRole);
 
   const label = fixed ? config.label
+    : audioRole ? `I²S ${audioRole}`
     : uartRole ? `UART ${uartRole.toUpperCase()}`
     : state?.mode === 'ADC' && state.adc_voltage_mv != null ? `${state.adc_voltage_mv}mV`
     : state?.mode === 'ADC' && state.adc_value != null ? String(state.adc_value)
     : getModeLabel(state?.mode);
 
-  const valueInd = !uartRole && !fixed && (state?.mode === 'OUTPUT' || state?.mode === 'INPUT_OUTPUT')
+  const valueInd = !audioRole && !uartRole && !fixed && (state?.mode === 'OUTPUT' || state?.mode === 'INPUT_OUTPUT')
     ? ` ${state.value === 1 ? '●' : '○'}` : '';
 
-  const isBound = state?.bound || uartRole;
+  const isBound = state?.bound || uartRole || audioRole;
   const ringColor = selected ? '#60a5fa'
     : isPicking && hover && clickable ? '#eab308'
     : hover && clickable ? (mismatch ? '#f97316' : '#60a5fa')
@@ -42,6 +45,7 @@ export function PinPad(props: Props) {
 
   return (
     <div
+      title={audioRole ? `${config.label} · I²S ${audioRole}` : undefined}
       onClick={clickable ? onClick : undefined}
       onContextMenu={(e) => { e.preventDefault(); if (clickable) onContextMenu(); }}
       onMouseEnter={() => setHover(true)}
@@ -70,7 +74,8 @@ export function PinPad(props: Props) {
         {config.label}
       </span>
       <span
-        style={{ color: fixed ? '#4b5563' : colors.text, fontSize: 9, lineHeight: 1.2 }}
+        style={{ color: fixed ? '#4b5563' : colors.text, fontSize: audioRole ? 8 : 9, lineHeight: 1.2 }}
+        className="whitespace-nowrap"
       >
         {fixed ? (config.default_mode === 'fixed' ? '' : '⛔') : label}{valueInd}
       </span>
@@ -80,7 +85,7 @@ export function PinPad(props: Props) {
       {mismatch && (
         <span style={{ position: 'absolute', top: 1, left: 3, fontSize: 7 }}>⚠️</span>
       )}
-      {uartRole && (
+      {uartRole && !audioRole && (
         <span style={{ position: 'absolute', bottom: 1, right: 2, fontSize: 6, color: colors.text }}>
           {uartRole.toUpperCase()}
         </span>
