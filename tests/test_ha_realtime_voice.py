@@ -5,10 +5,12 @@ from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 import importlib
 import importlib.util
+import io
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock
+import wave
 
 from aiohttp import ClientSession, web
 import numpy as np
@@ -125,6 +127,8 @@ def satellite_module(voice, monkeypatch):
         monkeypatch.setitem(sys.modules, name, module)
 
     class CoordinatorEntity:
+        available = True
+
         def __init__(self, coordinator):
             self.coordinator = coordinator
 
@@ -187,6 +191,7 @@ def make_satellite(module):
     satellite._mic_deadline = 0
     satellite._wake_retry_at = 0
     satellite._mic_test_timer = None
+    satellite._mic_recording = bytearray()
     satellite._work_requested = asyncio.Event()
     satellite._speaker_test = asyncio.Lock()
     satellite._manual_conversation = False
@@ -197,7 +202,8 @@ def make_satellite(module):
 
 def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module, monkeypatch):
     module = satellite_module
-    monkeypatch.setattr(module, "async_verify_wake_word", AsyncMock(return_value=b""))
+    verifier = AsyncMock(return_value=None)
+    monkeypatch.setattr(module, "async_verify_wake_word", verifier)
 
     async def run():
         satellite = make_satellite(module)
@@ -226,12 +232,83 @@ def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module
             assert satellite._runtime["microphone_test"] == {
                 "level": -6.0, "wake_status": "detected", "wake_word": "Hey Jarvis", "wake_count": 1,
             }
+            satellite._update_microphone_test(pcm)
+            satellite._end_microphone_test()
+            assert satellite._runtime["microphone_recording"] == pcm * 2
+            verifier.assert_not_awaited()
         finally:
             satellite._end_microphone_test()
             stream.cancel()
             await asyncio.gather(stream, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_satellite_uses_default_wake_provider_and_is_available_without_media_socket(satellite_module, monkeypatch):
+    module = satellite_module
+    provider = SimpleNamespace(available=True)
+    default_id = "wake_word.openwakeword"
+    lookup = {default_id: provider}
+    pipeline = SimpleNamespace(wake_word_entity=None, wake_word_id="hey_jarvis")
+    monkeypatch.setattr(module, "async_get_pipeline", lambda _: pipeline)
+    monkeypatch.setattr(module, "wake_word", SimpleNamespace(
+        async_default_entity=lambda _: default_id,
+        async_get_wake_word_detection_entity=lambda _, entity_id: lookup.get(entity_id),
+    ))
+    satellite = make_satellite(module)
+    satellite.hass = None
+    satellite._configured = True
+    satellite._client.audio_on = False
+    assert satellite._wake_detector() == (provider, "hey_jarvis")
+    assert satellite.available
+    satellite._client.audio_requested = False
+    assert not satellite.available
+    pipeline.wake_word_entity = "wake_word.missing"
+    assert satellite._wake_detector() is None
+
+
+def test_microphone_test_clears_temporary_unavailable_status(satellite_module):
+    async def run():
+        satellite = make_satellite(satellite_module)
+        satellite._available_detector = lambda: None
+        await satellite.async_test_microphone()
+        assert satellite._runtime["microphone_test"]["wake_status"] == "engine_unavailable"
+        satellite._update_microphone_test(bytes(320))
+        satellite._end_microphone_test()
+        assert satellite._runtime["microphone_test"] == {"wake_status": "idle"}
+
+    asyncio.run(run())
+
+
+def test_microphone_recording_requires_admin_and_serves_wav(satellite_module, monkeypatch):
+    http = ModuleType("homeassistant.components.http")
+    http.HomeAssistantView = object
+    http_const = ModuleType("homeassistant.components.http.const")
+    http_const.KEY_HASS = "hass"
+    http_const.KEY_HASS_USER = "user"
+    monkeypatch.setitem(sys.modules, http.__name__, http)
+    monkeypatch.setitem(sys.modules, http_const.__name__, http_const)
+    module = importlib.import_module(f"{satellite_module.__package__}.microphone_recording")
+    pcm = b"\x10\x00" * 160
+    app = {"hass": SimpleNamespace(data={module.DOMAIN: {"board": {"microphone_recording": pcm}}})}
+
+    class Request(dict):
+        pass
+
+    request = Request(user=SimpleNamespace(is_admin=False))
+    request.app = app
+    view = module.MicrophoneRecordingView()
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(view.get(request, "board"))
+    request["user"].is_admin = True
+    with pytest.raises(web.HTTPNotFound):
+        asyncio.run(view.get(request, "unknown"))
+    response = asyncio.run(view.get(request, "board"))
+    assert response.content_type == "audio/wav"
+    assert response.headers["Cache-Control"] == "no-store"
+    with wave.open(io.BytesIO(response.body)) as audio:
+        assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16000)
+        assert audio.readframes(audio.getnframes()) == pcm
 
 
 def test_manual_conversation_opens_audio_only_for_the_session(satellite_module):

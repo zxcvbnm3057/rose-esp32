@@ -79,6 +79,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._mic_deadline = 0.0
         self._mic_next_update = 0.0
         self._mic_test_timer = None
+        self._mic_recording = bytearray()
         self._model_id = entry.options.get(CONF_VOICE_MODEL)
         self._noise_suppression = entry.options.get(CONF_NOISE_SUPPRESSION, False)
         self._echo_cancellation = entry.options.get(CONF_ECHO_CANCELLATION, False)
@@ -87,7 +88,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     @property
     def available(self):
-        return super().available and self._configured and self._client.audio_ready and self._client.audio_on
+        return super().available and self._configured and self._client.audio_ready and self._client.audio_requested
 
     @callback
     def async_get_configuration(self):
@@ -146,9 +147,10 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     def _wake_detector(self):
         pipeline = async_get_pipeline(self.hass)
-        if not pipeline.wake_word_entity:
+        entity_id = pipeline.wake_word_entity or wake_word.async_default_entity(self.hass)
+        if entity_id is None:
             return None
-        detector = wake_word.async_get_wake_word_detection_entity(self.hass, pipeline.wake_word_entity)
+        detector = wake_word.async_get_wake_word_detection_entity(self.hass, entity_id)
         return (detector, pipeline.wake_word_id) if detector is not None and detector.available else None
 
     def _available_detector(self):
@@ -235,6 +237,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         loop = asyncio.get_running_loop()
         self._mic_deadline = loop.time() + MICROPHONE_TEST_SECONDS
         self._mic_next_update = 0
+        self._mic_recording.clear()
         self._runtime["microphone_test"] = {
             "wake_status": "listening" if self._available_detector() else "engine_unavailable",
         }
@@ -249,9 +252,14 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._mic_test_timer = None
         self._mic_deadline = 0
         test = self._runtime["microphone_test"]
+        if self._mic_recording:
+            self._runtime["microphone_recording"] = bytes(self._mic_recording)
+            self._mic_recording.clear()
         received_audio = "level" in test
         test.pop("level", None)
-        if not received_audio:
+        if test["wake_status"] == "engine_unavailable":
+            test["wake_status"] = "idle" if received_audio else "no_audio"
+        elif not received_audio:
             test["wake_status"] = "no_audio"
         elif test["wake_status"] == "listening":
             test["wake_status"] = "no_detection"
@@ -261,7 +269,11 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     def _update_microphone_test(self, frame):
         now = asyncio.get_running_loop().time()
-        if not self._mic_deadline or now < self._mic_next_update:
+        if not self._mic_deadline or now >= self._mic_deadline:
+            return
+        if len(self._mic_recording) < MICROPHONE_TEST_SECONDS * PCM_RATE * 2:
+            self._mic_recording.extend(frame)
+        if now < self._mic_next_update:
             return
         peak = audioop.rms(frame, 2)
         self._runtime["microphone_test"]["level"] = round(20 * log10(peak / 32768), 1) if peak else -90.3
@@ -341,10 +353,16 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 result = await provider.async_process_audio_stream(audio, word_id)
             if result is None:
                 raise VoiceStreamError("The wake word provider stopped listening")
-            command = await async_verify_wake_word(
-                self.hass, self.entity_id, result, gate.history, microphone,
-                detection_end=gate.detection_end(result.timestamp),
-            )
+            if self._mic_deadline or self._speaker_test.locked() or self._manual_conversation:
+                return result, None
+            try:
+                command = await async_verify_wake_word(
+                    self.hass, self.entity_id, result, gate.history, microphone,
+                    detection_end=gate.detection_end(result.timestamp),
+                )
+            except (HomeAssistantError, OSError, TimeoutError, VoiceStreamError) as exc:
+                LOGGER.warning("Rose satellite %s wake verification failed: %s", self.entity_id, exc)
+                command = None
             return result, command
 
         while True:
@@ -391,9 +409,6 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 await asyncio.gather(wake_task, manual_task, return_exceptions=True)
             if self._manual_conversation:
                 continue
-            if command is None:
-                LOGGER.debug("Rose satellite %s wake candidate was not confirmed by Voice Support", self.entity_id)
-                continue
             if self._mic_deadline:
                 test = self._runtime["microphone_test"]
                 test["wake_status"] = "detected"
@@ -402,6 +417,9 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 self.coordinator.async_update_listeners()
                 continue
             if self._speaker_test.locked():
+                continue
+            if command is None:
+                LOGGER.debug("Rose satellite %s wake candidate was not confirmed by Voice Support", self.entity_id)
                 continue
             if not self._model_id:
                 LOGGER.warning("Rose satellite %s detected a wake word without a configured Realtime Voice model", self.entity_id)

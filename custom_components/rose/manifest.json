@@ -9,6 +9,7 @@
   "dependencies": [
     "frontend",
     "http",
+    "panel_custom",
     "assist_satellite"
   ],
   "issue_tracker": "https://github.com/zxcvbnm3057/rose-esp32/issues",

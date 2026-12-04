@@ -10,6 +10,7 @@ import voluptuous as vol
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
@@ -48,6 +49,7 @@ from .const import (
 from .coordinator import RoseCoordinator
 from .device_groups import prepare_device_registry
 from .direct_client import RoseDirectClient
+from .microphone_recording import MicrophoneRecordingView
 from .ports import apply_uart_changes, audio_pins, uart_bindings
 
 LOGGER = logging.getLogger(__name__)
@@ -98,6 +100,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         [StaticPathConfig(FRONTEND_URL, str(FRONTEND_PATH), cache_headers=False)]
     )
     add_extra_js_url(hass, FRONTEND_MODULE_URL)
+    hass.http.register_view(MicrophoneRecordingView)
+    await async_register_panel(
+        hass, "rose-recordings", "rose-recordings", sidebar_title="Rose Recordings",
+        sidebar_icon="mdi:microphone", module_url=f"{FRONTEND_URL}/rose-recordings.js",
+        require_admin=True,
+    )
     return True
 
 
