@@ -186,7 +186,7 @@ def satellite_module(voice, monkeypatch):
     ))
     stub("homeassistant.components.assist_satellite", AssistSatelliteConfiguration=None,
          AssistSatelliteEntity=AssistSatelliteEntity)
-    stub("homeassistant.components.assist_satellite.entity", AssistSatelliteState=SimpleNamespace(IDLE="idle"))
+    stub("homeassistant.components.assist_satellite.entity", AssistSatelliteState=SimpleNamespace(IDLE="idle", LISTENING="listening"))
     stub("homeassistant.core", callback=lambda function: function)
     stub("homeassistant.exceptions", HomeAssistantError=RuntimeError)
     stub("homeassistant.helpers.update_coordinator", CoordinatorEntity=CoordinatorEntity)
@@ -232,10 +232,12 @@ def make_satellite(module):
     satellite._wake_retry_at = 0
     satellite._mic_test_timer = None
     satellite._mic_recording = bytearray()
+    satellite._playback_capture = None
     satellite._work_requested = asyncio.Event()
     satellite._speaker_test = asyncio.Lock()
     satellite._manual_conversation = False
     satellite._manual_requested = asyncio.Event()
+    satellite._conversation_task = None
     satellite.state = "idle"
     return satellite
 
@@ -404,6 +406,7 @@ def test_microphone_recording_requires_admin_and_serves_wav(satellite_module, mo
     ("microphone", "async_test_microphone"),
     ("speaker", "async_test_speaker"),
     ("conversation", "async_start_manual_conversation"),
+    ("stop", "async_stop_conversation"),
 ])
 def test_voice_panel_dispatches_satellite_action(satellite_module, monkeypatch, action, method):
     http = ModuleType("homeassistant.components.http")
@@ -419,7 +422,7 @@ def test_voice_panel_dispatches_satellite_action(satellite_module, monkeypatch, 
     operation = AsyncMock()
     runtime = {
         "satellite": SimpleNamespace(**{method: operation}),
-        "client": SimpleNamespace(audio_ready=True, audio_requested=True, uses_live_audio=True),
+        "client": SimpleNamespace(audio_ready=action != "stop", audio_requested=True, uses_live_audio=True),
     }
     request = type("Request", (dict,), {})(user=SimpleNamespace(is_admin=False))
     request.app = {"hass": SimpleNamespace(data={module.DOMAIN: {"board": runtime}})}
@@ -430,6 +433,83 @@ def test_voice_panel_dispatches_satellite_action(satellite_module, monkeypatch, 
     request["user"].is_admin = True
     assert asyncio.run(view.post(request, "board", action)).status == 204
     operation.assert_awaited_once_with()
+
+
+def test_stopping_model_session_finishes_conversation_without_cancelling_router(satellite_module, monkeypatch):
+    module = satellite_module
+
+    async def run():
+        satellite = make_satellite(module)
+        satellite.hass = None
+        satellite._model_id = "model"
+        satellite._set_state = lambda state: setattr(satellite, "state", state)
+        satellite.tts_response_finished = lambda: satellite._set_state("idle")
+        connected = asyncio.Event()
+        disconnected = asyncio.Event()
+
+        async def session(*args, **kwargs):
+            connected.set()
+            try:
+                await asyncio.Future()
+            finally:
+                disconnected.set()
+
+        monkeypatch.setattr(module, "async_voice_session", session)
+        satellite._manual_conversation = True
+        satellite._manual_requested.set()
+        assert satellite.conversation_pending_or_active
+        await satellite.async_stop_conversation()
+        assert not satellite._manual_requested.is_set()
+        assert not satellite.conversation_pending_or_active
+
+        router = asyncio.create_task(satellite._conversation(module.MicrophoneFrames(), None, None))
+        try:
+            await asyncio.wait_for(connected.wait(), 1)
+            assert satellite.conversation_pending_or_active
+            await satellite.async_stop_conversation()
+            await asyncio.wait_for(router, 1)
+            assert disconnected.is_set()
+            assert not satellite.conversation_pending_or_active
+            assert satellite.state == "idle"
+            assert not satellite._runtime["voice_debug"].active
+        finally:
+            router.cancel()
+            await asyncio.gather(router, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_debug_playback_records_raw_and_processed_microphone_audio(satellite_module, monkeypatch):
+    module = satellite_module
+
+    async def run():
+        satellite = make_satellite(module)
+        satellite._opening_audio = satellite._removing = False
+        satellite._echo_cancellation = satellite._noise_suppression = True
+        satellite._live_speaker = None
+        satellite._entry = SimpleNamespace(data={module.CONF_TOKEN: "test-token"})
+        raw = b"\x03\0" * 160
+        speaker_reference = []
+        echo = SimpleNamespace(record_playback=speaker_reference.append, process_capture=lambda _: b"\x02\0" * 160)
+        monkeypatch.setattr(module, "EchoCanceller", lambda: echo)
+        monkeypatch.setattr(module, "MicroVadSpeexEnhancer", lambda *_: SimpleNamespace(
+            enhance_chunk=lambda frame, _timestamp: SimpleNamespace(audio=bytes(320)) if frame == b"\x02\0" * 160 else None,
+        ))
+        reader = asyncio.StreamReader()
+        writer = SimpleNamespace(write=lambda _: reader.feed_data(raw), drain=AsyncMock())
+
+        @asynccontextmanager
+        async def live_audio(_token):
+            yield reader, writer
+
+        satellite._client.live_audio = live_audio
+        await satellite.async_play_debug_audio(raw, 16000)
+        assert speaker_reference == [raw]
+        assert satellite._runtime["playback_recording"] == (raw, bytes(320))
+        satellite.async_clear_voice_debug()
+        assert "playback_recording" not in satellite._runtime
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("verified", [False, True])

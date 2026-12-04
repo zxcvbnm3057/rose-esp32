@@ -72,9 +72,11 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._generation = None
         self._speaker_test = asyncio.Lock()
         self._live_speaker = None
+        self._playback_capture: tuple[bytearray, bytearray] | None = None
         self._runtime = runtime
         self._manual_conversation = False
         self._manual_requested = asyncio.Event()
+        self._conversation_task: asyncio.Task | None = None
         self._opening_audio = False
         self._work_requested = asyncio.Event()
         self._wake_retry_at = 0.0
@@ -246,6 +248,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             self._require_audio_enabled()
 
         async with self._speaker_test:
+            capture = self._playback_capture = (bytearray(), bytearray())
             try:
                 if self._live_speaker is not None:
                     writer, reference = self._live_speaker
@@ -258,13 +261,24 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                     await speaker.play(writer, on_playback, queued_only=True)
                 else:
                     async with self._client.live_audio(self._entry.data[CONF_TOKEN]) as (reader, writer):
+                        echo = EchoCanceller() if self._echo_cancellation else None
+                        enhancer = MicroVadSpeexEnhancer(0, 2, False) if self._noise_suppression else None
+
                         async def drain_capture():
-                            while await reader.read(FRAME_BYTES):
-                                pass
-                            raise HomeAssistantError("ESP32 audio stream disconnected")
+                            timestamp = 0
+                            while True:
+                                async with asyncio.timeout(3):
+                                    frame = await reader.readexactly(FRAME_BYTES)
+                                self._process_capture(frame, timestamp, enhancer, echo)
+                                timestamp += 10
+
+                        def on_playback(frame):
+                            check_playback(frame)
+                            if echo is not None:
+                                echo.record_playback(frame)
 
                         drain = asyncio.create_task(drain_capture())
-                        playback = asyncio.create_task(speaker.play(writer, check_playback, queued_only=True))
+                        playback = asyncio.create_task(speaker.play(writer, on_playback, queued_only=True))
                         try:
                             done, _ = await asyncio.wait((drain, playback), return_when=asyncio.FIRST_COMPLETED)
                             for task in done:
@@ -274,6 +288,10 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                             playback.cancel()
                             await asyncio.gather(drain, playback, return_exceptions=True)
             finally:
+                if self._playback_capture is capture:
+                    self._playback_capture = None
+                    if capture[0]:
+                        self._runtime["playback_recording"] = tuple(bytes(track) for track in capture)
                 self._work_requested.set()
 
     async def async_test_microphone(self):
@@ -295,9 +313,10 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     @callback
     def async_clear_voice_debug(self):
+        self._playback_capture = None
         self._mic_recording.clear()
         self._end_microphone_test(notify=False)
-        for key in ("microphone_test", "microphone_recording", "voice_wake"):
+        for key in ("microphone_test", "microphone_recording", "voice_wake", "playback_recording"):
             self._runtime.pop(key, None)
         if (debug := self._runtime.pop("voice_debug", None)) is not None:
             debug.discard()
@@ -354,6 +373,40 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         self._end_microphone_test()
         self._work_requested.set()
 
+    @property
+    def conversation_pending_or_active(self) -> bool:
+        return self._manual_conversation or self._conversation_task is not None
+
+    @property
+    def echo_cancellation_enabled(self) -> bool:
+        return self._echo_cancellation
+
+    @property
+    def noise_suppression_enabled(self) -> bool:
+        return self._noise_suppression
+
+    @property
+    def audio_processing_busy(self) -> bool:
+        return self.conversation_pending_or_active or self._speaker_test.locked() or bool(self._mic_deadline)
+
+    def _process_capture(self, frame, timestamp, enhancer, echo):
+        processed = echo.process_capture(frame) if echo is not None else frame
+        if enhancer is not None:
+            processed = enhancer.enhance_chunk(processed, timestamp).audio
+        if (capture := self._playback_capture) is not None and len(capture[0]) < 21 * PCM_RATE * 2:
+            capture[0].extend(frame)
+            capture[1].extend(processed)
+        return processed
+
+    async def async_stop_conversation(self) -> None:
+        self._manual_conversation = False
+        self._manual_requested.clear()
+        task = self._conversation_task
+        if task is not None:
+            if not task.cancelling():
+                task.cancel()
+            await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+
     async def _stream(self, reader, writer, enhancer, echo, on_playback, detector):
         frames = MicrophoneFrames(maxsize=500)
 
@@ -363,10 +416,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
                 async with asyncio.timeout(3):
                     frame = await reader.readexactly(FRAME_BYTES)
                 self._update_microphone_test(frame)
-                if echo is not None:
-                    frame = echo.process_capture(frame)
-                if enhancer is not None:
-                    frame = enhancer.enhance_chunk(frame, timestamp).audio
+                frame = self._process_capture(frame, timestamp, enhancer, echo)
                 # Keep draining the board while the model connects or finishes a session.
                 if frames.full():
                     frames.get_nowait()
@@ -484,7 +534,14 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         debug = self._runtime["voice_debug"] = VoiceDebugSession(PCM_RATE)
         try:
             async with aclosing(command_audio()) as command:
-                await async_voice_session(self.hass, self._model_id, command, writer, on_playback=on_playback, debug=debug)
+                task = self._conversation_task = asyncio.create_task(async_voice_session(
+                    self.hass, self._model_id, command, writer, on_playback=on_playback, debug=debug,
+                ))
+                # Stopping the model session must let the audio worker return to wake detection.
+                await asyncio.gather(task, return_exceptions=True)
+                if not task.cancelled():
+                    task.result()
         finally:
+            self._conversation_task = None
             debug.active = False
             self.tts_response_finished()

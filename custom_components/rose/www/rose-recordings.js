@@ -107,6 +107,8 @@ class RoseRecordings extends HTMLElement {
         const title = document.createElement("h2");
         title.textContent = board.title;
         const wake = document.createElement("p");
+        const browserWake = document.createElement("p");
+        browserWake.hidden = true;
         const session = document.createElement("p");
         const bitrate = document.createElement("p");
         const transcript = document.createElement("div");
@@ -116,23 +118,33 @@ class RoseRecordings extends HTMLElement {
         article.append(title, grid);
         const controls = this.addCard(grid, "卫星操作", "Satellite controls");
         const actions = this.addControls(controls, board.id, request.signal);
+        const processing = this.addProcessingControls(controls, board.id, request.signal);
         const diagnostics = document.createElement("dl");
         diagnostics.className = "diagnostics";
         const level = this.addMetric(diagnostics, "麦克风音量", "Microphone level");
         const wakeTest = this.addMetric(diagnostics, "唤醒词测试", "Wake word test");
         controls.append(diagnostics);
         const conversation = this.addCard(grid, "语音会话", "Voice session");
-        conversation.append(wake, session, bitrate, transcript);
+        conversation.append(wake, browserWake, session, bitrate, transcript);
         const recordingsCard = this.addCard(grid, "录音", "Recordings");
         const noRecordings = document.createElement("p");
         noRecordings.textContent = this.zh ? "暂无录音" : "No recordings yet";
         recordingsCard.append(noRecordings, tracks);
         const tools = this.addCard(grid, "浏览器测试与播放", "Browser test and playback");
-        this.addBrowserWakeTest(tools, board.id, request.signal);
+        const showWake = (element, detected, source) => {
+          const label = detected ? (this.zh ? "已检测到" : "Detected") : (this.zh ? "未检测到" : "Not detected");
+          element.textContent = `${source} · Hey Jarvis · ${label}`;
+        };
+        this.addBrowserWakeTest(tools, board.id, request.signal, (detected) => {
+          browserWake.hidden = false;
+          showWake(browserWake, detected, this.zh ? "浏览器" : "Browser");
+        });
         this.addUpload(tools, board.id, request.signal);
         list.append(article);
         const path = `${endpoint}/${encodeURIComponent(board.id)}`;
-        const labels = this.zh ? ["麦克风测试", "模型输入", "模型输出"] : ["Microphone test", "Model input", "Model output"];
+        const trackNames = ["microphone", "input", "output", "playback_raw", "playback_processed"];
+        const labels = this.zh ? ["麦克风测试", "模型输入", "模型输出", "播放测试 · 处理前", "播放测试 · 处理后"]
+          : ["Microphone test", "Model input", "Model output", "Playback test · Before processing", "Playback test · After processing"];
         const players = labels.map((label, index) => {
           const container = document.createElement("div");
           const load = document.createElement("button");
@@ -161,7 +173,7 @@ class RoseRecordings extends HTMLElement {
             player.src = url;
             const download = document.createElement("a");
             download.href = url;
-            download.download = `rose-${["microphone", "model-input", "model-output"][index]}-${board.id}.wav`;
+            download.download = `rose-${trackNames[index]}-${board.id}.wav`;
             download.textContent = this.zh ? "下载 WAV" : "Download WAV";
             feedback.textContent = "";
             container.replaceChildren(load, feedback, player, download);
@@ -179,7 +191,6 @@ class RoseRecordings extends HTMLElement {
         updates.push(async () => {
           const data = await (await get(`${path}/status`)).json();
           if (request.signal.aborted) return;
-          const wakeStatus = { detected: this.zh ? "已检测" : "Detected", confirmed: this.zh ? "复核通过" : "Confirmed", unconfirmed: this.zh ? "未通过复核" : "Unconfirmed" };
           const value = data.wake_test?.level;
           level.textContent = typeof value === "number" ? `${value.toFixed(1)} dBFS` : "—";
           const testLabels = this.zh
@@ -187,11 +198,14 @@ class RoseRecordings extends HTMLElement {
             : { idle: "Idle", listening: "Listening", detected: "Wake word detected", engine_unavailable: "Wake word engine unavailable", no_detection: "No wake word detected", no_audio: "No microphone audio received" };
           const test = data.wake_test;
           wakeTest.textContent = [testLabels[test?.wake_status ?? "idle"], test?.wake_word, test?.wake_count].filter(Boolean).join(" · ");
-          actions(data.audio_ready, data.duplex);
-          wake.textContent = data.wake
-            ? `${data.wake.phrase} · ${wakeStatus[data.wake.status]}`
-            : (this.zh ? "等待唤醒词检测" : "Waiting for wake word detection");
-          session.textContent = data.session?.active ? (this.zh ? "通话中" : "In conversation") : (this.zh ? "空闲" : "Idle");
+          actions(data.audio_ready, data.duplex, data.conversation_pending_or_active);
+          processing(data);
+          showWake(wake, Boolean(data.wake), this.zh ? "卫星" : "Satellite");
+          const callState = data.session?.active ? (this.zh ? "通话中" : "In conversation")
+            : data.conversation_pending_or_active ? (this.zh ? "正在连接" : "Connecting") : (this.zh ? "空闲" : "Idle");
+          const echoState = this.zh ? (data.echo_cancellation ? "HA 回声消除已开启" : "HA 回声消除已关闭")
+            : (data.echo_cancellation ? "HA echo cancellation on" : "HA echo cancellation off");
+          session.textContent = `${callState} · ${echoState}`;
           const rate = (track) => ((data.session?.tracks[track]?.bitrate ?? 0) / 1000).toFixed(1);
           bitrate.textContent = this.zh
             ? `模型输入 ${rate("input")} kbps · 模型输出 ${rate("output")} kbps`
@@ -203,12 +217,12 @@ class RoseRecordings extends HTMLElement {
             row.textContent = `${name} · ${text}${partial ? "…" : ""}`;
             return row;
           }));
-          for (const [index, track] of ["microphone", "input", "output"].entries()) {
+          for (const [index, track] of trackNames.entries()) {
             const { container, load, feedback } = players[index];
             const metadata = data.session?.tracks[track];
-            container.hidden = index === 0 ? !data.microphone : !metadata?.bytes;
-            load.dataset.source = index === 0 ? path : `${path}/${track}?session=${data.session?.id ?? ""}`;
-            if (index && selectedSession !== data.session?.id) {
+            container.hidden = index === 0 ? !data.microphone : index >= 3 ? !data.playback_recording : !metadata?.bytes;
+            load.dataset.source = index === 0 ? path : index >= 3 ? `${path}/${track}` : `${path}/${track}?session=${data.session?.id ?? ""}`;
+            if ((index === 1 || index === 2) && selectedSession !== data.session?.id) {
               const previous = container.querySelector("audio");
               if (previous) {
                 URL.revokeObjectURL(previous.src);
@@ -271,13 +285,17 @@ class RoseRecordings extends HTMLElement {
     let ready = false;
     let duplex = false;
     let busy = false;
+    let conversation = false;
     const controls = [
       ["conversation", "开始语音对话", "Start voice conversation"],
+      ["stop", "停止语音对话", "Stop voice conversation"],
       ["microphone", "测试麦克风", "Test microphone"],
       ["speaker", "测试扬声器", "Test speaker"],
     ];
     const update = () => {
-      for (const [action, button] of buttons) button.disabled = busy || !ready || (!duplex && action !== "speaker");
+      for (const [action, button] of buttons) {
+        button.disabled = busy || (action === "stop" ? !conversation : conversation || !ready || (!duplex && action !== "speaker"));
+      }
     };
     const buttons = controls.map(([action, zh, en]) => {
       const button = document.createElement("button");
@@ -308,17 +326,79 @@ class RoseRecordings extends HTMLElement {
       return [action, button];
     });
     update();
-    return (audioReady, hasDuplex) => {
+    return (audioReady, hasDuplex, callPendingOrActive) => {
       if (!busy && (ready !== audioReady || duplex !== hasDuplex)) {
         status.textContent = audioReady ? "" : (this.zh ? "请连接卫星并开启音频。" : "Connect the satellite and turn on Audio.");
       }
       ready = audioReady;
       duplex = hasDuplex;
+      conversation = callPendingOrActive;
       update();
     };
   }
 
-  addBrowserWakeTest(article, id, signal) {
+  addProcessingControls(card, id, signal) {
+    const form = document.createElement("form");
+    form.className = "actions";
+    const settings = [
+      ["echo_cancellation", this.zh ? "HA 回声消除" : "HA echo cancellation"],
+      ["noise_suppression", this.zh ? "HA 降噪" : "HA noise suppression"],
+    ];
+    const inputs = settings.map(([key, text]) => {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.disabled = true;
+      label.append(input, text);
+      form.append(label);
+      return [key, input];
+    });
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.textContent = this.zh ? "保存音频设置" : "Save audio settings";
+    save.disabled = true;
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    form.append(save);
+    card.append(form, status);
+    let dirty = false;
+    let saving = false;
+    let busy = false;
+    const update = () => {
+      for (const [, input] of inputs) input.disabled = saving || busy;
+      save.disabled = !dirty || saving || busy;
+    };
+    form.addEventListener("change", () => { dirty = true; update(); });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      saving = true;
+      update();
+      try {
+        const options = Object.fromEntries(inputs.map(([key, input]) => [`voice_${key}`, input.checked]));
+        const response = await this._hass.fetchWithAuth(`/api/rose/voice_control/${encodeURIComponent(id)}/processing`, {
+          method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          throw new Error(body?.message ?? `HTTP ${response.status}`);
+        }
+        dirty = false;
+        status.textContent = this.zh ? "已保存，卫星将重载" : "Saved. The satellite will reload.";
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      } finally {
+        saving = false;
+        update();
+      }
+    });
+    return (data) => {
+      if (!dirty && !saving) for (const [key, input] of inputs) input.checked = Boolean(data[key]);
+      busy = data.audio_processing_busy;
+      update();
+    };
+  }
+
+  addBrowserWakeTest(article, id, signal, showResult) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = this.zh ? "用浏览器麦克风测试 Hey Jarvis" : "Test Hey Jarvis with browser microphone";
@@ -376,10 +456,8 @@ class RoseRecordings extends HTMLElement {
         });
         const result = await response.json().catch(() => null);
         if (!response.ok) throw new Error(result?.message ?? `HTTP ${response.status}`);
-        const labels = this.zh
-          ? { not_detected: "未检测到 Hey Jarvis", confirmed: "Voice Support 复核通过", unconfirmed: "未获得 Voice Support 确认" }
-          : { not_detected: "Hey Jarvis not detected", confirmed: "Confirmed by Voice Support", unconfirmed: "Not confirmed by Voice Support" };
-        status.textContent = result.phrase ? `${result.phrase} · ${labels[result.status]}` : labels[result.status];
+        showResult(result.status !== "not_detected");
+        status.textContent = "";
       } catch (error) {
         if (!signal.aborted) status.textContent = `${this.zh ? "测试失败" : "Test failed"} (${error.message})`;
       } finally {

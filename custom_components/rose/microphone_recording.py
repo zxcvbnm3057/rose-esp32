@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .client import RoseApiError
-from .realtime_voice import FRAME_BYTES, PCM_RATE, VoiceStreamError
+from .realtime_voice import CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION, FRAME_BYTES, PCM_RATE, VoiceStreamError
 from .wake_verification import FRAME_MS, async_detect_wake_word, async_verify_wake_word
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -51,6 +51,7 @@ class MicrophoneRecordingView(HomeAssistantView):
         rate = PCM_RATE
         if track == "status" and "satellite" in runtime:
             client = runtime["client"]
+            satellite = runtime["satellite"]
             return self.json({
                 "title": runtime["entry"].title, "wake": runtime.get("voice_wake"),
                 "wake_test": runtime.get("microphone_test", {}),
@@ -58,9 +59,16 @@ class MicrophoneRecordingView(HomeAssistantView):
                 "session": debug.snapshot() if debug else None,
                 "audio_ready": client.audio_ready and client.audio_requested,
                 "duplex": client.uses_live_audio,
+                "conversation_pending_or_active": satellite.conversation_pending_or_active,
+                "echo_cancellation": satellite.echo_cancellation_enabled,
+                "noise_suppression": satellite.noise_suppression_enabled,
+                "audio_processing_busy": satellite.audio_processing_busy,
+                "playback_recording": bool(runtime.get("playback_recording")),
             }, headers={"Cache-Control": "no-store"})
         if track is None:
             pcm = runtime.get("microphone_recording")
+        elif track in ("playback_raw", "playback_processed") and (recording := runtime.get("playback_recording")):
+            pcm = recording[track == "playback_processed"]
         elif debug and track in debug.audio and request.query.get("session") == debug.id:
             pcm = debug.audio[track]
             rate = debug.rates.get(track, PCM_RATE)
@@ -88,7 +96,21 @@ class VoiceControlView(HomeAssistantView):
         if (satellite := runtime.get("satellite")) is None:
             raise web.HTTPNotFound
         client = runtime["client"]
-        if not (client.audio_ready and client.audio_requested):
+        if action == "processing":
+            try:
+                options = await request.json()
+            except ValueError:
+                return self.json_message("Invalid audio processing settings", status_code=400)
+            keys = (CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION)
+            if not isinstance(options, dict) or set(options) != set(keys) or any(type(options[key]) is not bool for key in keys):
+                return self.json_message("Invalid audio processing settings", status_code=400)
+            if satellite.audio_processing_busy:
+                return self.json_message("Finish the current audio operation first", status_code=409)
+            hass = request.app[KEY_HASS]
+            entry = runtime["entry"]
+            hass.config_entries.async_update_entry(entry, options={**entry.options, **options})
+            return web.Response(status=204)
+        if action != "stop" and not (client.audio_ready and client.audio_requested):
             return self.json_message("Turn on Audio and connect the ESP32 first", status_code=409)
         if action == "speaker":
             operation = satellite.async_test_speaker if client.uses_live_audio else client.play_audio_test
@@ -96,6 +118,8 @@ class VoiceControlView(HomeAssistantView):
             operation = satellite.async_test_microphone
         elif action == "conversation" and client.uses_live_audio:
             operation = satellite.async_start_manual_conversation
+        elif action == "stop":
+            operation = satellite.async_stop_conversation
         else:
             raise web.HTTPNotFound
         try:
