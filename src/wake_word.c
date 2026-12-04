@@ -4,7 +4,10 @@
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #ifndef ROSE_LIVE_AEC
-#define ROSE_LIVE_AEC 0
+#define ROSE_LIVE_AEC 1
+#endif
+#if !ROSE_LIVE_AEC
+#error "Audio-only firmware requires ROSE_LIVE_AEC"
 #endif
 #if ROSE_LIVE_AEC
 #include "esp_aec.h"
@@ -96,6 +99,8 @@ static QueueHandle_t audio_results;
 static audio_pins_t configured_pins = {.pins = {255, 255, 255, 255, 255, 255}};
 static uint32_t reserved_pins;
 
+bool audio_port_gpio_bound(uint8_t pin);
+
 bool wake_word_uses_gpio(int gpio)
 {
     return gpio >= 0 && gpio < 31 && (reserved_pins & (1U << gpio)) != 0;
@@ -136,14 +141,8 @@ static uint8_t validate_pins(const audio_pins_t *config, bool runtime, uint32_t 
             if (*mask & bit)
                 return IOT_ERR_INVALID_ARG;
             /* A current I2S output can be driver-reserved by this module. */
-            if (gpio_table[pin].in_use || gpio_signal_uses_gpio(pin) ||
-                (!(reserved_pins & bit) && esp_gpio_is_reserved(bit)))
+            if (audio_port_gpio_bound(pin) || (!(reserved_pins & bit) && esp_gpio_is_reserved(bit)))
                 return IOT_ERR_RESOURCE_CONFLICT;
-            for (size_t uart = 0; uart < IOT_UART_NUM_MAX; ++uart)
-            {
-                if (uart_table[uart].in_use && (uart_table[uart].tx_pin == pin || uart_table[uart].rx_pin == pin))
-                    return IOT_ERR_RESOURCE_CONFLICT;
-            }
             *mask |= bit;
         }
     }

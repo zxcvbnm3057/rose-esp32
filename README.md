@@ -60,9 +60,11 @@ HACS 直接从仓库默认分支的 `custom_components/rose` 安装源码，不�
 
 上传的 WAV 由 HA 转换成上述 PCM 格式，再按 10 ms 一帧发送到 ESP32。若串口报告 `Audio capture buffer full`，表示麦克风上行 TCP 已积压并导致双工连接关闭。排查时可对照同一时刻 HA 的 Rose 音频日志。
 
+[ESP32-C6 音频上行停顿与 AEC 排查](reference/audio-uplink-stalls.md)
+
 在控制台的 I²S 音频面板设置麦克风引脚和声道，再更新绑定。麦克风默认读左声道、32 位 I²S 时隙，转换为 16 位 PCM 输出，无板端降噪。GPIO 不能与已有 UART、GPIO、ADC 或红外配置共用。
 
-板载回声消除的编译开关为 `ROSE_LIVE_AEC`，默认值为 `0`。在本地 `include/config.h` 设为 `1` 后重新编译并刷写即可开启。参见 [配置模板](include/config.TEMPLATE.h)。
+`firmware/audio-only` 分支默认开启板载回声消除，保留双工 PCM、I²S 引脚配置和 GPIO/UART 端口绑定、解绑与查询。为兼容 HA 启动，固件会确认旧的 GPIO 信号与 UART 配置命令，串口日志会注明这些外设未启用。端口绑定和 Wi-Fi 设置仅在 RAM 中生效。该分支的烧写范围是 `factory` 应用分区，切回完整固件时可继续使用原有 NVS 配置。
 
 语音调试页的「卫星操作」可停止通话，也可保存 HA 回声消除和降噪设置。保存后卫星会重载。上传 WAV 播放时，HA 会同时录下板端上传的音频和经过 HA 处理后的音频，两份录音均可在「录音」区播放或下载。板载 AEC 状态由固件编译配置决定。卫星和浏览器的唤醒检测结果均显示在「语音会话」区。
 
