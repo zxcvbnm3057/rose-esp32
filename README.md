@@ -46,11 +46,11 @@ HACS 直接从仓库默认分支的 `custom_components/rose` 安装源码，不�
 
 使用 HA 直连时，选择「添加 IO 设备」→「I²S」，分别为麦克风和扬声器分配 BCLK、WS 和数据引脚。扬声器测试播放短提示音。点击「测试麦克风」后，同一设备的「麦克风音量」和「唤醒词测试」实体会更新 10 秒。测试实体记录 openWakeWord 等初级唤醒引擎识别到的词和次数。首选 Assist 管线未显式指定引擎时，Rose 使用 HA 的默认唤醒引擎。
 
-测试结束后，管理员可以打开 HA 侧边栏的 **Rose Recordings**，为对应卫星加载录音、在线播放或下载 WAV。每台卫星的最近一次有音频的测试保存在 HA 内存中，直到下一次有音频的测试覆盖它、集成重载或 HA 重启。
+测试结束后，管理员可以在卫星设备页的 **Device info**（设备信息）中点击 **Open configuration URL**（打开配置 URL），直接打开该卫星的播放器和 WAV 下载入口。每台卫星的最近一次有音频的测试保存在 HA 内存中，直到下一次有音频的测试覆盖它、集成重载或 HA 重启。
 
 音频开关同时控制麦克风和扬声器，关闭状态会在重启后保留。配齐麦克风和扬声器并开启音频后，HA 唤醒引擎可用时，卫星经控制端口 + 1 的未加密 TCP 连接持续传输待机音频。点击「开始语音对话」会直接接入此卫星所选的 Realtime Voice 模型，已有的待机音频连接会用于对话。唤醒引擎不可用时，卫星在点击按钮后才建立对话的音频连接，在对话结束后关闭连接。HA 建立和关闭音频连接时会向板端发送相应的启动和停止指令。需要支持 Rose 双工音频接口的固件。
 
-1. 在 HA 首选 Assist 管线配置 Wyoming openWakeWord 和 Hey Jarvis。在 HA 2026.12 或更新版本启用 Labs 的 Next-generation voice 并连接 Voice Support。每台卫星使用独立的 VAD 和检测流。openWakeWord 找到候选后，Rose 仅发出一段包含唤醒词的 PCM，由 Voice Support 复核。只有明确确认后才启动自动对话。也可点击「开始语音对话」直接进入所选模型。
+1. 在 HA 添加并启用 Wyoming openWakeWord。Rose 固定请求 **Hey Jarvis**（模型 ID 为 `hey_jarvis`），无需在 HA 界面选词。如果有多个唤醒引擎，可在首选 Assist 管线中指定 openWakeWord。在 HA 2026.12 或更新版本启用 Labs 的 Next-generation voice 并连接 Voice Support。每台卫星使用独立的 VAD 和检测流。openWakeWord 找到候选后，Rose 仅发出一段包含唤醒词的 PCM，由 Voice Support 复核。只有明确确认后才启动自动对话。也可点击「开始语音对话」直接进入所选模型。
 2. 在同一个 HA 实例启用 Realtime Voice 和至少一个允许语音对话的模型。Rose 用 HA 的内部 URL 访问该集成。
 3. 打开「设置 → 设备与服务 → Rose → 此 ESP32 的配置」，为卫星选择 Realtime Voice 模型，并按需开启 HA 降噪。Rose 从复核返回的边界开始发送指令音频，使用服务端 VAD 断句。模型 WebSocket 断开即结束通话，卫星按唤醒引擎状态恢复待机。Realtime Voice 每个 HA 实例只接受一条活动会话。
 

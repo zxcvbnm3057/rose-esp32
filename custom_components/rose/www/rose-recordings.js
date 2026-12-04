@@ -65,7 +65,9 @@ class RoseRecordings extends HTMLElement {
       return response;
     };
     try {
-      const boards = await (await get(endpoint)).json();
+      const entryId = new URLSearchParams(location.search).get("entry_id");
+      const recordings = await (await get(endpoint)).json();
+      const boards = entryId ? recordings.filter((board) => board.id === entryId) : recordings;
       if (request.signal.aborted) return;
       status.textContent = boards.length ? "" : (this.zh ? "请先完成一次麦克风测试。" : "Run Test microphone to create a recording.");
       for (const board of boards) {
@@ -101,6 +103,7 @@ class RoseRecordings extends HTMLElement {
             }
           }
         });
+        if (entryId) load.click();
       }
     } catch (error) {
       if (!request.signal.aborted) {

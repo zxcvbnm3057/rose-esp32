@@ -30,6 +30,7 @@ from .const import (
     DEVICE_TYPE_SATELLITE,
     DOMAIN,
     IO_DEVICE_TYPES,
+    RECORDINGS_PANEL,
     entry_platforms,
     SUBENTRY_TYPE_BLE,
     SUBENTRY_TYPE_BOARD,
@@ -102,8 +103,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     add_extra_js_url(hass, FRONTEND_MODULE_URL)
     hass.http.register_view(MicrophoneRecordingView)
     await async_register_panel(
-        hass, "rose-recordings", "rose-recordings", sidebar_title="Rose Recordings",
-        sidebar_icon="mdi:microphone", module_url=f"{FRONTEND_URL}/rose-recordings.js",
+        hass, RECORDINGS_PANEL, "rose-recordings",
+        module_url=f"{FRONTEND_URL}/rose-recordings.js",
         require_admin=True,
     )
     return True

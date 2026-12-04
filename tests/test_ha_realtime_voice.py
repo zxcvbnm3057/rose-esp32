@@ -180,6 +180,9 @@ def test_setup_registers_concrete_satellite(satellite_module):
     asyncio.run(module.async_setup_entry(hass, entry, add_entities))
 
     assert registered == [([runtime["satellite"]], "audio")]
+    assert runtime["satellite"]._attr_device_info["configuration_url"] == (
+        "homeassistant://rose-recordings?entry_id=rose-entry"
+    )
 
 
 def make_satellite(module):
@@ -244,12 +247,13 @@ def test_microphone_diagnostic_reports_live_level_and_wake_word(satellite_module
     asyncio.run(run())
 
 
-def test_satellite_uses_default_wake_provider_and_is_available_without_media_socket(satellite_module, monkeypatch):
+@pytest.mark.parametrize("pipeline_word", [None, "okay_nabu"])
+def test_satellite_selects_hey_jarvis_with_default_wake_provider(satellite_module, monkeypatch, pipeline_word):
     module = satellite_module
     provider = SimpleNamespace(available=True)
     default_id = "wake_word.openwakeword"
     lookup = {default_id: provider}
-    pipeline = SimpleNamespace(wake_word_entity=None, wake_word_id="hey_jarvis")
+    pipeline = SimpleNamespace(wake_word_entity=None, wake_word_id=pipeline_word)
     monkeypatch.setattr(module, "async_get_pipeline", lambda _: pipeline)
     monkeypatch.setattr(module, "wake_word", SimpleNamespace(
         async_default_entity=lambda _: default_id,

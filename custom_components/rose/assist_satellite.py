@@ -40,6 +40,7 @@ LOGGER = logging.getLogger(__name__)
 MICROPHONE_TEST_SECONDS = 10
 WAKE_RETRY_SECONDS = 5
 WAKE_FAILURE_RETRY_SECONDS = 30
+WAKE_WORD_ID = "hey_jarvis"
 
 
 class MicrophoneFrames(asyncio.Queue[tuple[bytes, int]]):
@@ -96,7 +97,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
 
     async def async_set_configuration(self, config):
         if config.active_wake_words:
-            raise HomeAssistantError("Configure the streaming wake word in the preferred Assist pipeline")
+            raise HomeAssistantError("Rose uses the fixed wake word Hey Jarvis")
 
     @callback
     def on_pipeline_event(self, event: PipelineEvent) -> None:
@@ -151,7 +152,7 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
         if entity_id is None:
             return None
         detector = wake_word.async_get_wake_word_detection_entity(self.hass, entity_id)
-        return (detector, pipeline.wake_word_id) if detector is not None and detector.available else None
+        return (detector, WAKE_WORD_ID) if detector is not None and detector.available else None
 
     def _available_detector(self):
         if asyncio.get_running_loop().time() < self._wake_retry_at:

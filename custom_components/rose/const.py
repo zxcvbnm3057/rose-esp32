@@ -1,6 +1,9 @@
 """Constants for the Rose integration."""
 
+from urllib.parse import urlencode
+
 DOMAIN = "rose"
+RECORDINGS_PANEL = "rose-recordings"
 CONF_PLATFORM_URL = "platform_url"
 CONF_KEY = "key"
 CONF_BLE_DEVICES = "ble_devices"
@@ -72,6 +75,7 @@ def satellite_device_info(entry):
 		"name": "Assist satellite",
 		"manufacturer": "Rose",
 		"via_device": gateway_identifier(entry),
+		"configuration_url": f"homeassistant://{RECORDINGS_PANEL}?{urlencode({'entry_id': entry.entry_id})}",
 	}
 
 CLIMATE_PROTOCOL_NAMES = {
