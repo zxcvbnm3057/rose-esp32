@@ -734,6 +734,61 @@ def test_live_audio_sends_board_stop_before_closing(satellite_module, monkeypatc
     asyncio.run(run())
 
 
+def test_live_audio_teardown_tolerates_a_dead_bridge(satellite_module, monkeypatch):
+    module = importlib.import_module(f"{satellite_module.__package__}.direct_client")
+
+    async def run():
+        events = []
+        client = object.__new__(module.RoseDirectClient)
+        client._transport = SimpleNamespace(host="esp32.local", port=8080, device_id="abc",
+                                            generation=1, is_connected=lambda: True)
+        client.audio_generation = 1
+        client._client = SimpleNamespace(commands=SimpleNamespace(audio_command=object()))
+
+        async def ack(_command, opcode, payload):
+            events.append((opcode, payload))
+            if payload == b"\x0e":
+                # The board link can disappear while Home Assistant is shutting down.
+                raise ConnectionResetError("Connection lost")
+
+        client._ack = ack
+        reader = SimpleNamespace(readline=AsyncMock(return_value=b"ROSE/AUDIO/1 abc\n"))
+        writer = SimpleNamespace(write=lambda _: None, drain=AsyncMock(),
+                                 get_extra_info=lambda _: SimpleNamespace(setsockopt=lambda *_: None),
+                                 close=lambda: events.append("socket closed"))
+        monkeypatch.setattr(module.asyncio, "open_connection", AsyncMock(return_value=(reader, writer)))
+
+        async with client.live_audio("local-test-token"):
+            assert client.audio_on
+
+        assert events == [(0x77, b"\x0d"), (0x77, b"\x0e"), "socket closed"]
+        assert not client.audio_on
+
+    asyncio.run(run())
+
+
+def test_audio_worker_stays_stopped_while_home_assistant_shuts_down(satellite_module):
+    async def run():
+        satellite = make_satellite(satellite_module)
+        satellite._configured = True
+        satellite._task = None
+        satellite._entry = None
+        satellite.hass = SimpleNamespace(is_running=False)
+
+        await asyncio.wait_for(satellite._listen(), 1)
+        satellite._update_worker()
+        assert satellite._task is None
+
+        cancelled = asyncio.create_task(asyncio.sleep(0))
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        satellite._task = cancelled
+        satellite._worker_done(cancelled)
+        assert satellite._task is None
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("delay_samples", [400, 3200])
 def test_echo_cancellation_reduces_delayed_playback_and_preserves_near_end(delay_samples):
     path = Path(__file__).parents[1] / "custom_components" / "rose" / "echo_cancellation.py"

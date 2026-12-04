@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import suppress
 from functools import partial
 import json
 import logging
@@ -15,6 +15,82 @@ from .transport.client import IoTAgentClient
 from .transport.connector import IoTAgentConnector
 
 LOGGER = logging.getLogger(__name__)
+
+
+class _LiveAudioSession:
+    """Own the board audio socket and its control commands for a single session.
+
+    This is a plain async context manager rather than an ``asynccontextmanager``
+    generator so the socket is always closed by the task that opened it.  A
+    generator finalised by the event loop during shutdown could be closed while
+    it was still running ("aclose(): asynchronous generator is already running").
+    """
+
+    def __init__(self, client, token):
+        self._client = client
+        self._token = token
+        self._generation = None
+        self._writer = None
+        self._started = False
+
+    async def __aenter__(self):
+        try:
+            return await self._open()
+        except BaseException:
+            with suppress(BaseException):
+                await self._close()
+            raise
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        await self._close()
+        return False
+
+    async def _open(self):
+        client = self._client
+        self._generation = generation = client.voice_generation
+        if not client.audio_ready or client._transport.port == 65535:
+            raise RoseApiError("ESP32 live audio is not ready")
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(client._transport.host, client._transport.port + 1, limit=4096), 4,
+        )
+        self._writer = writer
+        async with asyncio.timeout(3):
+            writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            writer.write(f"ROSE/AUDIO/1 {self._token}\n".encode("ascii"))
+            await writer.drain()
+            expected = f"ROSE/AUDIO/1 {client._transport.device_id}\n".encode("ascii")
+            if await reader.readline() != expected or generation != client.voice_generation:
+                raise RoseApiError("ESP32 live audio identity check failed")
+        # Keep control commands ordered if the satellite is unloaded during startup.
+        self._started = True
+        start_task = asyncio.create_task(client._ack(client._client.commands.audio_command, 0x77, b"\x0d"))
+        try:
+            await asyncio.shield(start_task)
+        except asyncio.CancelledError:
+            await asyncio.gather(start_task, return_exceptions=True)
+            raise
+        client.audio_on = True
+        return reader, writer
+
+    async def _close(self):
+        writer, self._writer = self._writer, None
+        self._client.audio_on = False
+        try:
+            if self._started and self._generation == self._client.voice_generation and self._client.audio_ready:
+                try:
+                    async with asyncio.timeout(2):
+                        await self._client._ack(self._client._client.commands.audio_command, 0x77, b"\x0e")
+                except RoseApiError as exc:
+                    LOGGER.warning("Could not stop ESP32 live audio: %s", exc)
+                except (OSError, TimeoutError) as exc:
+                    LOGGER.debug("ESP32 live audio stop did not complete: %s", exc)
+                except RuntimeError as exc:
+                    # The loop executor is already gone while Home Assistant shuts down.
+                    LOGGER.debug("Skipped stopping ESP32 live audio: %s", exc)
+        finally:
+            self._started = False
+            if writer is not None:
+                writer.close()
 
 
 class RoseDirectClient:
@@ -209,42 +285,9 @@ class RoseDirectClient:
     def request_live_audio(self, enabled):
         self._audio_requested = enabled
 
-    @asynccontextmanager
-    async def live_audio(self, token):
-        generation = self._transport.generation
-        if not self.audio_ready or self._transport.port == 65535:
-            raise RoseApiError("ESP32 live audio is not ready")
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(self._transport.host, self._transport.port + 1, limit=4096), 4,
-        )
-        started = False
-        try:
-            async with asyncio.timeout(3):
-                writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                writer.write(f"ROSE/AUDIO/1 {token}\n".encode("ascii"))
-                await writer.drain()
-                expected = f"ROSE/AUDIO/1 {self._transport.device_id}\n".encode("ascii")
-                if await reader.readline() != expected or generation != self._transport.generation:
-                    raise RoseApiError("ESP32 live audio identity check failed")
-            # Keep control commands ordered if the satellite is unloaded during startup.
-            started = True
-            start_task = asyncio.create_task(self._ack(self._client.commands.audio_command, 0x77, b"\x0d"))
-            try:
-                await asyncio.shield(start_task)
-            except asyncio.CancelledError:
-                await asyncio.gather(start_task, return_exceptions=True)
-                raise
-            self.audio_on = True
-            yield reader, writer
-        finally:
-            self.audio_on = False
-            try:
-                if started and generation == self._transport.generation and self.audio_ready:
-                    await self._ack(self._client.commands.audio_command, 0x77, b"\x0e")
-            except RoseApiError as exc:
-                LOGGER.warning("Could not stop ESP32 live audio: %s", exc)
-            finally:
-                writer.close()
+    def live_audio(self, token):
+        """Open a duplex audio stream that the caller owns for one ``async with`` block."""
+        return _LiveAudioSession(self, token)
 
     @property
     def audio_connected(self):
