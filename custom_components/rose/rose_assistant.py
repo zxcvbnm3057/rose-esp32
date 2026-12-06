@@ -69,7 +69,7 @@ class SpeakerStream:
         self._rate = output_rate
         self._state = None
         self._partial = bytearray()
-        self._frames: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=3000)
+        self._frames: asyncio.Queue[bytes | str | None] = asyncio.Queue(maxsize=3000)
         self._drained = asyncio.Event()
 
     def push(self, pcm):
@@ -99,18 +99,28 @@ class SpeakerStream:
         while not self._frames.empty():
             self._frames.get_nowait()
 
+    def mark_response_end(self, response_id):
+        self.flush()
+        self._enqueue(response_id)
+
     async def finish(self):
         self.flush()
         self._enqueue(None)
         await self._drained.wait()
 
-    async def play(self, writer, on_playback: Callable[[bytes], None] | None = None, *, queued_only=False):
+    async def play(self, writer, on_playback: Callable[[bytes], None] | None = None, *, queued_only=False,
+                   on_response_played=None):
         clock = asyncio.get_running_loop().time
         next_frame = clock() - PLAYBACK_LEAD_SECONDS
         while not queued_only or not self._frames.empty():
             frame = await self._frames.get()
             if frame is None:
                 break
+            if isinstance(frame, str):
+                # The board has no playback ACK. Allow its I2S DMA to drain.
+                await asyncio.sleep(0.1)
+                await on_response_played(frame)
+                continue
             now = clock()
             # Keep a short lead for jitter without sending an unbounded catch-up burst.
             next_frame = max(next_frame, now - PLAYBACK_LEAD_SECONDS)
@@ -133,7 +143,7 @@ async def async_voice_session(hass, model_id, microphone, writer, *, on_playback
             async with async_get_clientsession(hass).ws_connect(url, heartbeat=20) as ws:
                 await ws.send_json({
                     "type": "start", "model_id": model_id, "input_rate": PCM_RATE,
-                    "format": "pcm_s16le", "mode": "vad",
+                    "format": "pcm_s16le", "mode": "auto", "playback_ack": True,
                 })
                 ready = _event(await ws.receive(timeout=30))
                 rate = ready.get("output_rate")
@@ -176,7 +186,12 @@ async def _relay(ws, microphone, speaker, writer, on_playback, debug):
             if event["type"] == "clear_audio":
                 speaker.clear()
             elif event["type"] == "turn_done":
-                speaker.flush()
+                if event.get("playback_ack") and isinstance(event.get("response_id"), str):
+                    speaker.mark_response_end(event["response_id"])
+                else:
+                    speaker.flush()
+            elif event["type"] == "session_idle":
+                return
             elif event["type"] == "session_ending":
                 upload_task.cancel()
             elif event["type"] == "session_ended":
@@ -185,8 +200,11 @@ async def _relay(ws, microphone, speaker, writer, on_playback, debug):
                 await ws.send_json({"type": "playback_finished"})
                 return
 
+    async def response_played(response_id):
+        await ws.send_json({"type": "playback_finished", "response_id": response_id})
+
     download_task = asyncio.create_task(download())
-    playback_task = asyncio.create_task(speaker.play(writer, on_playback))
+    playback_task = asyncio.create_task(speaker.play(writer, on_playback, on_response_played=response_played))
     tasks = (upload_task, download_task, playback_task)
     try:
         pending = set(tasks)

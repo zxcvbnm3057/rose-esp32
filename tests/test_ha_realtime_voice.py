@@ -60,6 +60,8 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, satellite_m
                 return ws
             await ws.send_bytes(b"\x04\x00" * 250)
             await ws.send_json({"type": "assistant_text", "response_id": "reply", "text": "Hello"})
+            await ws.send_json({"type": "turn_done", "response_id": "reply", "playback_ack": True})
+            events.append((await ws.receive_json(), list(speaker_frames)))
             await ws.send_json({"type": "session_ending"})
             await ws.send_json({"type": "session_ended"})
             events.append((await ws.receive_json(), list(speaker_frames)))
@@ -91,19 +93,22 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, satellite_m
             await runner.cleanup()
 
         assert events[0] == {"type": "start", "model_id": "kitchen", "input_rate": 16000,
-                             "format": "pcm_s16le", "mode": "vad"}
+                             "format": "pcm_s16le", "mode": "auto", "playback_ack": True}
         assert events[1] == microphone_frame
         assert debug.audio["input"] == microphone_frame
         assert debug.rates["output"] == 24000
         if remote_disconnect:
             assert len(events) == 2
             return
-        ack, played = events[2]
+        response_ack, response_played = events[2]
+        ack, played = events[3]
         assert debug.audio["output"] == b"\x04\x00" * 250
         [reply] = debug.snapshot()["text"]
         assert reply["timestamp"] >= debug.snapshot()["input_timestamp"] > 0
         assert reply == {"role": "assistant", "text": "Hello", "partial": False, "timestamp": reply["timestamp"]}
         assert ack == {"type": "playback_finished"}
+        assert response_ack == {"type": "playback_finished", "response_id": "reply"}
+        assert response_played == played
         assert len(played) == 2
         assert played[0] == b"\x04\x00" * 160
         assert played[1] == b"\x04\x00" * 7 + b"\0\0" * 153
