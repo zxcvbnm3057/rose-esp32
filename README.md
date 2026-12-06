@@ -52,9 +52,9 @@ HACS 直接从仓库默认分支的 `custom_components/rose` 安装源码，不�
 
 音频开关同时控制麦克风和扬声器，关闭状态会在重启后保留。配齐麦克风和扬声器并开启音频后，HA 唤醒引擎可用时，卫星经控制端口 + 1 的未加密 TCP 连接持续传输待机音频。点击「开始语音对话」会直接接入此卫星所选的 Rose Assistant 模型，已有的待机音频连接会用于对话。唤醒引擎不可用时，卫星在点击按钮后才建立对话的音频连接，在对话结束后关闭连接。HA 建立和关闭音频连接时会向板端发送相应的启动和停止指令。需要支持 Rose 双工音频接口的固件。
 
-1. 在 HA 添加并启用 Wyoming openWakeWord。Rose 固定请求 **Hey Jarvis**（模型 ID 为 `hey_jarvis`），无需在 HA 界面选词。使用多个唤醒引擎时，可在首选 Assist 管线中指定 openWakeWord。卫星待机时说出唤醒词即可启动对话。HA 2026.12 或更新版本可启用 Labs 的 Next-generation voice 并连接 Voice Support。为该唤醒词启用复核时，Rose 会等待确认后再启动对话。每台卫星使用独立的 VAD 和检测流。也可点击「开始语音对话」直接进入所选模型。
+1. 在 HA 添加并启用 Wyoming openWakeWord。Rose 固定请求 **Hey Jarvis**（模型 ID 为 `hey_jarvis`），无需在 HA 界面选词。使用多个唤醒引擎时，可在首选 Assist 管线中指定 openWakeWord。要启用自动唤醒，请在 HA 2026.12 或更新版本的 Labs 中开启 Next-generation voice，并连接支持 Hey Jarvis 的 Voice Support。Voice Support 确认后才会启动对话。若未开聊，「语音会话」会区分复核拒绝、超时和服务不可用等状态。每台卫星使用独立的 VAD 和检测流。也可点击「开始语音对话」直接进入所选模型。
 2. 在同一个 HA 实例启用 [Rose Assistant](https://github.com/zxcvbnm3057/ha-realtime-audio) 0.2.0 或更新版本，并启用至少一个允许语音对话的模型。Rose 用 HA 的内部 URL 访问该集成。
-3. 打开「设置 → 设备与服务 → Rose → 此 ESP32 的配置」，为卫星选择 Rose Assistant 模型，并按需开启 HA 降噪。Rose 从唤醒词结束处开始发送指令音频，复核开启时使用复核返回的边界，并使用服务端 VAD 断句。模型 WebSocket 断开即结束通话，卫星按唤醒引擎状态恢复待机。Rose Assistant 每个 HA 实例只接受一条活动会话。
+3. 打开「设置 → 设备与服务 → Rose → 此 ESP32 的配置」，为卫星选择 Rose Assistant 模型，并按需开启 HA 降噪。Rose 从复核返回的边界开始发送指令音频，并使用服务端 VAD 断句。模型 WebSocket 断开即结束通话，卫星按唤醒引擎状态恢复待机。Rose Assistant 每个 HA 实例只接受一条活动会话。
 
 从旧版 Realtime Voice 升级时，删除旧集成条目，在 Rose Assistant 中重新添加模型，再回到 Rose 卫星配置重新选择模型。
 

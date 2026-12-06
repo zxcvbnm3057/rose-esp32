@@ -16,7 +16,14 @@ from .rose_assistant import FRAME_BYTES, VoiceStreamError
 FRAME_MS = 10
 REFERENCE_FRAMES = 200
 FOLLOWUP_FRAMES = 40
+DETECTION_DELAY_FRAMES = 100
 SILENCE = bytes(FRAME_BYTES)
+
+
+class WakeVerificationError(VoiceStreamError):
+    def __init__(self, code, detail=None):
+        self.code = code
+        super().__init__(f"{code}: {detail}" if detail else code)
 
 
 async def async_detect_wake_word(provider, word_id, microphone, stop):
@@ -48,7 +55,8 @@ async def async_detect_wake_word(provider, word_id, microphone, stop):
 
 class WakeAudio:
     def __init__(self):
-        self.history = deque(maxlen=REFERENCE_FRAMES)
+        # Keep the reference window even when the detector returns after more audio arrives.
+        self.history = deque(maxlen=REFERENCE_FRAMES + DETECTION_DELAY_FRAMES)
         self._pending = deque(maxlen=40)
         self._active_until = -1
         self._sent_frames = 0
@@ -79,50 +87,51 @@ class WakeAudio:
         return frames
 
 
-def wake_verification_available(hass, result):
-    phrase = result.wake_word_phrase
-    return voice_support is not None and bool(phrase) and voice_support.async_verifies_wake_word(hass, phrase)
-
-
 async def async_verify_wake_word(hass, satellite_id, result, history, microphone, *, detection_end=None):
-    """Return command pre-roll after verification, or None for an unconfirmed wake."""
-    if not history or not wake_verification_available(hass, result):
-        return None
-
-    wake_ms = len(history) * FRAME_MS
-    if detection_end is not None:
-        wake_ms = min(wake_ms, max(0, detection_end - history[0][1]))
-        if not wake_ms:
-            return None
+    """Return command pre-roll only after an accepted Voice Support verdict."""
+    phrase = result.wake_word_phrase
+    if voice_support is None or not phrase or not voice_support.async_verifies_wake_word(hass, phrase):
+        raise WakeVerificationError("unavailable")
+    if not history:
+        raise WakeVerificationError("missing_audio")
+    if detection_end is None:
+        detection_end = history[-1][1] + FRAME_MS
+    reference_start = detection_end - REFERENCE_FRAMES * FRAME_MS
+    frames = [pcm for pcm, timestamp in history if timestamp >= reference_start]
+    wake_ms = sum(reference_start <= timestamp < detection_end for _, timestamp in history) * FRAME_MS
+    if not wake_ms:
+        raise WakeVerificationError("missing_audio")
     last_timestamp = history[-1][1]
-    frames = [pcm for pcm, _ in history]
-    followup = [(pcm, timestamp) for pcm, timestamp in result.queued_audio or () if timestamp > last_timestamp]
+    frames.extend(pcm for pcm, timestamp in result.queued_audio or () if timestamp > last_timestamp)
     try:
         async with asyncio.timeout(0.8):
-            while wake_ms + FOLLOWUP_FRAMES * FRAME_MS > (len(frames) + len(followup)) * FRAME_MS:
-                followup.append(await anext(microphone))
+            while wake_ms + FOLLOWUP_FRAMES * FRAME_MS > len(frames) * FRAME_MS:
+                pcm, _ = await anext(microphone)
+                frames.append(pcm)
     except (TimeoutError, StopAsyncIteration):
-        return None
-    frames.extend(pcm for pcm, _ in followup)
+        # Voice Support can still judge the audio it has when the stream ends.
+        pass
 
     async def verification_audio():
         for pcm in frames:
             yield pcm
 
     request = voice_support.AudioRunRequest(
-        satellite_id=satellite_id, wake_word_phrase=result.wake_word_phrase, wake_word_audio_ms=wake_ms,
+        satellite_id=satellite_id, wake_word_phrase=phrase, wake_word_audio_ms=wake_ms,
     )
     run = await voice_support.async_start_run(hass, request, verification_audio())
     if run is None:
-        return None
+        raise WakeVerificationError("unavailable")
     try:
         verdict = await run.async_wake_word()
     finally:
         await run.async_close()
 
+    if isinstance(verdict, voice_support.WakeWordRejected):
+        raise WakeVerificationError("rejected", verdict.reason)
     if not isinstance(verdict, voice_support.WakeWordAccepted):
-        return None
+        raise WakeVerificationError("timed_out" if run.wake_word_timed_out else "no_verdict")
     if not 0 <= verdict.wake_word_audio_ms <= len(frames) * FRAME_MS:
-        return None
+        raise WakeVerificationError("invalid_boundary", verdict.wake_word_audio_ms)
     offset = verdict.wake_word_audio_ms * (FRAME_BYTES // FRAME_MS)
     return b"".join(frames)[offset:]

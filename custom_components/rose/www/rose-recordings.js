@@ -290,12 +290,24 @@ class RoseRecordings extends HTMLElement {
     let detected = false;
     let seen = false;
     let timer;
+    const statuses = this.zh ? {
+      verifying: "正在复核", confirmed: "复核通过", rejected: "Voice Support 拒绝了此次唤醒",
+      unavailable: "Voice Support 未就绪或不支持此唤醒词", timed_out: "复核超时",
+      no_verdict: "Voice Support 未返回复核结果", missing_audio: "缺少唤醒词音频",
+      invalid_boundary: "复核返回的音频边界无效", verification_error: "复核出错",
+      unconfirmed: "未获复核确认",
+    } : {
+      verifying: "Verifying", confirmed: "Verified", rejected: "Rejected by Voice Support",
+      unavailable: "Voice Support unavailable for this wake word", timed_out: "Verification timed out",
+      no_verdict: "Voice Support returned no verdict", missing_audio: "Wake word audio missing",
+      invalid_boundary: "Invalid verified audio boundary", verification_error: "Verification failed",
+      unconfirmed: "Not verified",
+    };
     const render = () => {
       const label = detected ? (this.zh ? "已检测到" : "Detected") : (this.zh ? "未检测到" : "Not detected");
       const timestamp = this.formatTimestamp(latest?.timestamp);
       const lastDetection = timestamp && `${this.zh ? "最近检测" : "Last detection"}: ${timestamp}`;
-      const verification = latest?.status === "confirmed" ? (this.zh ? "复核通过" : "Verified")
-        : latest?.status === "unconfirmed" ? (this.zh ? "未获复核确认" : "Not verified") : "";
+      const verification = statuses[latest?.status];
       element.textContent = [source, latest?.phrase ?? "Hey Jarvis", label, lastDetection, verification].filter(Boolean).join(" · ");
     };
     render();

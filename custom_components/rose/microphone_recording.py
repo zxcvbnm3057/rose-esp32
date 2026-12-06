@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DOMAIN
 from .client import RoseApiError
 from .rose_assistant import CONF_ECHO_CANCELLATION, CONF_NOISE_SUPPRESSION, FRAME_BYTES, PCM_RATE, VoiceStreamError
-from .wake_verification import FRAME_MS, async_detect_wake_word, async_verify_wake_word
+from .wake_verification import FRAME_MS, WakeVerificationError, async_detect_wake_word, async_verify_wake_word
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PLAYBACK_SECONDS = 20
@@ -171,11 +171,16 @@ class BrowserWakeTestView(HomeAssistantView):
                 if result is None:
                     return self.json({"status": "not_detected"}, headers={"Cache-Control": "no-store"})
                 detected_at = time()
-                verified = await async_verify_wake_word(
-                    hass, None, result, gate.history, microphone,
-                    detection_end=gate.detection_end(result.timestamp),
-                )
-            return self.json({"status": "confirmed" if verified is not None else "unconfirmed",
+                try:
+                    await async_verify_wake_word(
+                        hass, None, result, gate.history, microphone,
+                        detection_end=gate.detection_end(result.timestamp),
+                    )
+                except WakeVerificationError as exc:
+                    status = exc.code
+                else:
+                    status = "confirmed"
+            return self.json({"status": status,
                               "phrase": result.wake_word_phrase or result.wake_word_id, "timestamp": detected_at},
                              headers={"Cache-Control": "no-store"})
         except (HomeAssistantError, VoiceStreamError, OSError, TimeoutError) as exc:

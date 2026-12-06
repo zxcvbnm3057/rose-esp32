@@ -35,7 +35,7 @@ from .rose_assistant import (
     VoiceStreamError,
     async_voice_session,
 )
-from .wake_verification import async_detect_wake_word, async_verify_wake_word, wake_verification_available
+from .wake_verification import WakeVerificationError, async_detect_wake_word, async_verify_wake_word
 from .voice_debug import VoiceDebugSession
 
 LOGGER = logging.getLogger(__name__)
@@ -457,25 +457,21 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             self._runtime["voice_wake"] = wake
             if self._mic_deadline or self._speaker_test.locked() or self._manual_conversation:
                 return result, None
+            wake["status"] = "verifying"
             try:
-                detection_end = gate.detection_end(result.timestamp)
-                if not wake_verification_available(self.hass, result):
-                    history_end = gate.history[-1][1] if gate.history else -1
-                    command = b"".join(
-                        pcm for pcm, timestamp in gate.history if timestamp >= detection_end
-                    ) + b"".join(
-                        pcm for pcm, timestamp in result.queued_audio or ()
-                        if timestamp >= detection_end and timestamp > history_end
-                    )
-                    return result, command
                 command = await async_verify_wake_word(
                     self.hass, self.entity_id, result, gate.history, microphone,
-                    detection_end=detection_end,
+                    detection_end=gate.detection_end(result.timestamp),
                 )
+            except WakeVerificationError as exc:
+                wake["status"] = exc.code
+                LOGGER.debug("Rose satellite %s wake verification: %s", self.entity_id, exc)
+                return result, None
             except (HomeAssistantError, OSError, TimeoutError, VoiceStreamError) as exc:
                 LOGGER.warning("Rose satellite %s wake verification failed: %s", self.entity_id, exc)
-                command = None
-            wake["status"] = "confirmed" if command is not None else "unconfirmed"
+                wake["status"] = "verification_error"
+                return result, None
+            wake["status"] = "confirmed"
             return result, command
 
         while True:
@@ -532,7 +528,6 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             if self._speaker_test.locked():
                 continue
             if command is None:
-                LOGGER.debug("Rose satellite %s wake candidate was not confirmed by Voice Support", self.entity_id)
                 continue
             if not self._model_id:
                 LOGGER.warning("Rose satellite %s detected a wake word without a configured Rose Assistant model", self.entity_id)

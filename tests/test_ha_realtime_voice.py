@@ -543,7 +543,9 @@ def test_browser_wake_test_runs_hey_jarvis_and_reports_verification(satellite_mo
         assert list(history) == [(pcm, 0)]
         assert detection_end == 10
         assert await anext(microphone) == (pcm, 10)
-        return b"" if verified else None
+        if not verified:
+            raise module.WakeVerificationError("rejected", "verifier rejected the sample")
+        return b""
 
     async def upload(_size):
         yield pcm * 2
@@ -564,7 +566,7 @@ def test_browser_wake_test_runs_hey_jarvis_and_reports_verification(satellite_mo
     result = json.loads(response.body)
     assert result.pop("timestamp") > 0
     assert result == {
-        "status": "confirmed" if verified else "unconfirmed", "phrase": "Hey Jarvis",
+        "status": "confirmed" if verified else "rejected", "phrase": "Hey Jarvis",
     }
 
 
@@ -652,8 +654,8 @@ def test_manual_conversation_interrupts_and_resumes_standby(satellite_module):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("verification_enabled, verified", [(False, None), (True, None), (True, b"verified")])
-def test_idle_satellite_wake_starts_conversation(satellite_module, monkeypatch, verification_enabled, verified):
+@pytest.mark.parametrize("status", ["unavailable", "rejected", "timed_out", "confirmed"])
+def test_idle_satellite_wake_requires_confirmation(satellite_module, monkeypatch, status):
     module = satellite_module
 
     async def run():
@@ -673,8 +675,9 @@ def test_idle_satellite_wake_starts_conversation(satellite_module, monkeypatch, 
 
         detector = (SimpleNamespace(available=True, async_process_audio_stream=detect), "hey_jarvis")
         satellite._available_detector = lambda: detector
-        verifying = AsyncMock(return_value=verified)
-        monkeypatch.setattr(module, "wake_verification_available", lambda *_: verification_enabled)
+        verifying = AsyncMock(return_value=b"verified")
+        if status != "confirmed":
+            verifying.side_effect = module.WakeVerificationError(status)
         monkeypatch.setattr(module, "async_verify_wake_word", verifying)
         satellite._conversation = AsyncMock()
         writer = object()
@@ -685,13 +688,12 @@ def test_idle_satellite_wake_starts_conversation(satellite_module, monkeypatch, 
             microphone.put_nowait((command_pcm, 10))
             await asyncio.wait_for(listening.get(), 1)
             assert satellite._runtime["voice_wake"]["timestamp"] > 0
-            assert verifying.await_count == int(verification_enabled)
-            if verification_enabled and verified is None:
+            assert satellite._runtime["voice_wake"]["status"] == status
+            verifying.assert_awaited_once()
+            if status != "confirmed":
                 satellite._conversation.assert_not_awaited()
             else:
-                satellite._conversation.assert_awaited_once_with(
-                    microphone, writer, None, verified if verification_enabled else command_pcm,
-                )
+                satellite._conversation.assert_awaited_once_with(microphone, writer, None, b"verified")
         finally:
             router.cancel()
             await asyncio.gather(router, return_exceptions=True)
@@ -713,40 +715,55 @@ def test_vad_keeps_speech_onset_and_is_independent_per_satellite(satellite_modul
     assert first.detection_end(10) == 50
 
 
-@pytest.mark.parametrize("accepted", [False, True])
-def test_verification_sends_bounded_audio_and_trims_confirmed_wake(satellite_module, monkeypatch, accepted):
+@pytest.mark.parametrize("status, tail_frames", [("confirmed", 40), ("confirmed", 12), ("rejected", 40),
+                                                  ("timed_out", 40), ("no_verdict", 40)])
+def test_verification_keeps_reference_audio_when_detection_arrives_late(satellite_module, monkeypatch, status, tail_frames):
     module = importlib.import_module(f"{satellite_module.__package__}.wake_verification")
 
     class WakeWordAccepted:
-        wake_word_audio_ms = 20
+        wake_word_audio_ms = 2000
+
+    class WakeWordRejected:
+        reason = "confusable"
 
     async def run():
         pcm = b"\x01\x00" * 160
         command = b"\x02\x00" * 160
-        microphone = satellite_module.MicrophoneFrames()
-        for index in range(40):
-            microphone.put_nowait((command, 20 + index * 10))
+        gate = module.WakeAudio()
+        for timestamp in range(0, 2200 + tail_frames * 10, 10):
+            gate.feed((pcm if timestamp < 2200 else command, timestamp), 1.0)
+            gate.sent(timestamp)
 
         async def start(_hass, request, audio):
             assert request.satellite_id == "assist_satellite.kitchen"
             assert request.wake_word_phrase == "Hey Jarvis"
-            assert request.wake_word_audio_ms == 20
-            assert [frame async for frame in audio] == [pcm] * 2 + [command] * 40
+            assert request.wake_word_audio_ms == 2000
+            assert [frame async for frame in audio] == [pcm] * 200 + [command] * tail_frames
             return verification
 
         verification = SimpleNamespace(
-            async_wake_word=AsyncMock(return_value=WakeWordAccepted() if accepted else object()),
+            async_wake_word=AsyncMock(return_value={"confirmed": WakeWordAccepted(), "rejected": WakeWordRejected()}.get(status)),
             async_close=AsyncMock(),
+            wake_word_timed_out=status == "timed_out",
         )
         monkeypatch.setattr(module, "voice_support", SimpleNamespace(
-            AudioRunRequest=SimpleNamespace, WakeWordAccepted=WakeWordAccepted,
+            AudioRunRequest=SimpleNamespace, WakeWordAccepted=WakeWordAccepted, WakeWordRejected=WakeWordRejected,
             async_verifies_wake_word=lambda *_: True, async_start_run=start,
         ))
         result = SimpleNamespace(wake_word_phrase="Hey Jarvis", queued_audio=None)
-        buffered = await module.async_verify_wake_word(
-            None, "assist_satellite.kitchen", result, [(pcm, 0), (pcm, 10)], microphone,
-        )
-        assert buffered == (command * 40 if accepted else None)
+        async def remaining_audio():
+            for frame in ():
+                yield frame
+
+        args = (None, "assist_satellite.kitchen", result, gate.history, remaining_audio())
+        detection_end = gate.detection_end(2190)
+        assert detection_end == 2200
+        if status == "confirmed":
+            assert await module.async_verify_wake_word(*args, detection_end=detection_end) == command * tail_frames
+        else:
+            with pytest.raises(module.WakeVerificationError) as error:
+                await module.async_verify_wake_word(*args, detection_end=detection_end)
+            assert error.value.code == status
         verification.async_close.assert_awaited_once()
 
     asyncio.run(run())
