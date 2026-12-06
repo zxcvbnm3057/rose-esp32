@@ -79,11 +79,14 @@ class WakeAudio:
         return frames
 
 
+def wake_verification_available(hass, result):
+    phrase = result.wake_word_phrase
+    return voice_support is not None and bool(phrase) and voice_support.async_verifies_wake_word(hass, phrase)
+
+
 async def async_verify_wake_word(hass, satellite_id, result, history, microphone, *, detection_end=None):
     """Return command pre-roll after verification, or None for an unconfirmed wake."""
-    phrase = result.wake_word_phrase
-    if (voice_support is None or not history or not phrase
-            or not voice_support.async_verifies_wake_word(hass, phrase)):
+    if not history or not wake_verification_available(hass, result):
         return None
 
     wake_ms = len(history) * FRAME_MS
@@ -107,7 +110,7 @@ async def async_verify_wake_word(hass, satellite_id, result, history, microphone
             yield pcm
 
     request = voice_support.AudioRunRequest(
-        satellite_id=satellite_id, wake_word_phrase=phrase, wake_word_audio_ms=wake_ms,
+        satellite_id=satellite_id, wake_word_phrase=result.wake_word_phrase, wake_word_audio_ms=wake_ms,
     )
     run = await voice_support.async_start_run(hass, request, verification_audio())
     if run is None:

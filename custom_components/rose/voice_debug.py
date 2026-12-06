@@ -1,7 +1,7 @@
 """Bounded, in-memory diagnostics for a Rose Assistant session."""
 
 from collections import deque
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 MAX_AUDIO_SECONDS = 120
@@ -14,6 +14,7 @@ class VoiceDebugSession:
         self._discarded = False
         self.rates = {"input": input_rate}
         self.audio = {"input": bytearray(), "output": bytearray()}
+        self.input_timestamp = None
         self.truncated = set()
         self.text = {}
         self._traffic = {track: deque() for track in self.audio}
@@ -26,6 +27,8 @@ class VoiceDebugSession:
     def recording(self, track, pcm):
         if self._discarded:
             return
+        if track == "input" and pcm and self.input_timestamp is None:
+            self.input_timestamp = time()
         now = monotonic()
         samples = self._traffic[track]
         self._expire(samples, now)
@@ -59,12 +62,16 @@ class VoiceDebugSession:
             return
         if assistant and previous:
             text = previous["text"] + text
-        self.text[key] = {"role": role, "text": text[:8192], "partial": kind in ("input_committed", "user_text_partial")}
+        self.text[key] = {
+            "role": role, "text": text[:8192], "partial": kind in ("input_committed", "user_text_partial"),
+            "timestamp": previous["timestamp"] if previous else time(),
+        }
         if len(self.text) > 100:
             del self.text[next(iter(self.text))]
 
     def discard(self):
         self._discarded = True
+        self.input_timestamp = None
         self.text.clear()
         self.truncated.clear()
         for track in self.audio:
@@ -77,6 +84,7 @@ class VoiceDebugSession:
             self._expire(samples, now)
         return {
             "id": self.id, "active": self.active, "text": list(self.text.values()),
+            "input_timestamp": self.input_timestamp,
             "tracks": {track: {"bytes": len(pcm), "truncated": track in self.truncated,
                                 "bitrate": 8 * sum(size for _, size in self._traffic[track]) if self.active else 0}
                        for track, pcm in self.audio.items()},

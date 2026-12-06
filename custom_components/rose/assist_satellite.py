@@ -7,6 +7,7 @@ from contextlib import aclosing, suppress
 import logging
 from math import log10, sin, tau
 from struct import pack
+from time import time
 
 from homeassistant.components import wake_word
 from homeassistant.components.assist_pipeline import PipelineEvent, async_get_pipeline
@@ -34,7 +35,7 @@ from .rose_assistant import (
     VoiceStreamError,
     async_voice_session,
 )
-from .wake_verification import async_detect_wake_word, async_verify_wake_word
+from .wake_verification import async_detect_wake_word, async_verify_wake_word, wake_verification_available
 from .voice_debug import VoiceDebugSession
 
 LOGGER = logging.getLogger(__name__)
@@ -452,14 +453,24 @@ class RoseSatellite(CoordinatorEntity, AssistSatelliteEntity):
             result, gate = await async_detect_wake_word(provider, word_id, microphone, stop)
             if result is None:
                 raise VoiceStreamError("The wake word provider stopped listening")
-            wake = {"phrase": result.wake_word_phrase or result.wake_word_id, "status": "detected"}
+            wake = {"phrase": result.wake_word_phrase or result.wake_word_id, "status": "detected", "timestamp": time()}
             self._runtime["voice_wake"] = wake
             if self._mic_deadline or self._speaker_test.locked() or self._manual_conversation:
                 return result, None
             try:
+                detection_end = gate.detection_end(result.timestamp)
+                if not wake_verification_available(self.hass, result):
+                    history_end = gate.history[-1][1] if gate.history else -1
+                    command = b"".join(
+                        pcm for pcm, timestamp in gate.history if timestamp >= detection_end
+                    ) + b"".join(
+                        pcm for pcm, timestamp in result.queued_audio or ()
+                        if timestamp >= detection_end and timestamp > history_end
+                    )
+                    return result, command
                 command = await async_verify_wake_word(
                     self.hass, self.entity_id, result, gate.history, microphone,
-                    detection_end=gate.detection_end(result.timestamp),
+                    detection_end=detection_end,
                 )
             except (HomeAssistantError, OSError, TimeoutError, VoiceStreamError) as exc:
                 LOGGER.warning("Rose satellite %s wake verification failed: %s", self.entity_id, exc)

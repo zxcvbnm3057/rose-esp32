@@ -4,6 +4,7 @@ import asyncio
 import io
 import wave
 import audioop
+from time import time
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
@@ -169,12 +170,13 @@ class BrowserWakeTestView(HomeAssistantView):
                 result, gate = await async_detect_wake_word(*detector, microphone, asyncio.Event())
                 if result is None:
                     return self.json({"status": "not_detected"}, headers={"Cache-Control": "no-store"})
+                detected_at = time()
                 verified = await async_verify_wake_word(
                     hass, None, result, gate.history, microphone,
                     detection_end=gate.detection_end(result.timestamp),
                 )
             return self.json({"status": "confirmed" if verified is not None else "unconfirmed",
-                              "phrase": result.wake_word_phrase or result.wake_word_id},
+                              "phrase": result.wake_word_phrase or result.wake_word_id, "timestamp": detected_at},
                              headers={"Cache-Control": "no-store"})
         except (HomeAssistantError, VoiceStreamError, OSError, TimeoutError) as exc:
             return self.json_message(str(exc) or "Wake word test timed out", status_code=503)

@@ -100,7 +100,9 @@ def test_selected_model_handles_playback_or_remote_disconnect(voice, satellite_m
             return
         ack, played = events[2]
         assert debug.audio["output"] == b"\x04\x00" * 250
-        assert debug.snapshot()["text"] == [{"role": "assistant", "text": "Hello", "partial": False}]
+        [reply] = debug.snapshot()["text"]
+        assert reply["timestamp"] >= debug.snapshot()["input_timestamp"] > 0
+        assert reply == {"role": "assistant", "text": "Hello", "partial": False, "timestamp": reply["timestamp"]}
         assert ack == {"type": "playback_finished"}
         assert len(played) == 2
         assert played[0] == b"\x04\x00" * 160
@@ -360,6 +362,7 @@ def test_microphone_recording_requires_admin_and_serves_wav(satellite_module, mo
         capture = satellite_module.VoiceDebugSession(16000)
         capture.recording("input", pcm)
         capture.event({"type": "user_text_partial", "item_id": "turn", "text": "turn"})
+        user_timestamp = capture.snapshot()["text"][0]["timestamp"]
         capture.event({"type": "user_text", "item_id": "turn", "text": "turn on"})
         capture.event({"type": "assistant_text", "response_id": "answer", "text": "Done"})
         captures.append(capture)
@@ -368,6 +371,8 @@ def test_microphone_recording_requires_admin_and_serves_wav(satellite_module, mo
         app["hass"].data[module.DOMAIN][str(index)] = satellite._runtime
         assert capture.snapshot()["tracks"]["input"]["bitrate"] == len(pcm) * 8
         assert [item["text"] for item in capture.snapshot()["text"]] == ["turn on", "Done"]
+        assert 0 < capture.snapshot()["input_timestamp"] <= user_timestamp
+        assert capture.snapshot()["text"][0]["timestamp"] == user_timestamp
 
     request["user"].is_admin = False
     with pytest.raises(web.HTTPForbidden):
@@ -556,7 +561,9 @@ def test_browser_wake_test_runs_hey_jarvis_and_reports_verification(satellite_mo
     request["user"].is_admin = True
     response = asyncio.run(view.post(request, "board"))
     assert response.status == 200
-    assert json.loads(response.body) == {
+    result = json.loads(response.body)
+    assert result.pop("timestamp") > 0
+    assert result == {
         "status": "confirmed" if verified else "unconfirmed", "phrase": "Hey Jarvis",
     }
 
@@ -638,6 +645,53 @@ def test_manual_conversation_interrupts_and_resumes_standby(satellite_module):
             await satellite.async_start_manual_conversation()
             await asyncio.wait_for(called.wait(), 1)
             await asyncio.wait_for(started.get(), 1)
+        finally:
+            router.cancel()
+            await asyncio.gather(router, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("verification_enabled, verified", [(False, None), (True, None), (True, b"verified")])
+def test_idle_satellite_wake_starts_conversation(satellite_module, monkeypatch, verification_enabled, verified):
+    module = satellite_module
+
+    async def run():
+        satellite = make_satellite(module)
+        satellite.hass = None
+        satellite.entity_id = "assist_satellite.kitchen"
+        satellite._model_id = "kitchen"
+        microphone = module.MicrophoneFrames()
+        listening = asyncio.Queue()
+        wake_pcm, command_pcm = b"\x01\x00" * 160, b"\x02\x00" * 160
+
+        async def detect(audio, _word_id):
+            listening.put_nowait(None)
+            assert await anext(audio) == (wake_pcm, 0)
+            assert await anext(audio) == (command_pcm, 10)
+            return SimpleNamespace(wake_word_phrase="Hey Jarvis", timestamp=0, queued_audio=[(command_pcm, 10)])
+
+        detector = (SimpleNamespace(available=True, async_process_audio_stream=detect), "hey_jarvis")
+        satellite._available_detector = lambda: detector
+        verifying = AsyncMock(return_value=verified)
+        monkeypatch.setattr(module, "wake_verification_available", lambda *_: verification_enabled)
+        monkeypatch.setattr(module, "async_verify_wake_word", verifying)
+        satellite._conversation = AsyncMock()
+        writer = object()
+        router = asyncio.create_task(satellite._detect_and_relay(microphone, writer, None, detector))
+        try:
+            await asyncio.wait_for(listening.get(), 1)
+            microphone.put_nowait((wake_pcm, 0))
+            microphone.put_nowait((command_pcm, 10))
+            await asyncio.wait_for(listening.get(), 1)
+            assert satellite._runtime["voice_wake"]["timestamp"] > 0
+            assert verifying.await_count == int(verification_enabled)
+            if verification_enabled and verified is None:
+                satellite._conversation.assert_not_awaited()
+            else:
+                satellite._conversation.assert_awaited_once_with(
+                    microphone, writer, None, verified if verification_enabled else command_pcm,
+                )
         finally:
             router.cancel()
             await asyncio.gather(router, return_exceptions=True)

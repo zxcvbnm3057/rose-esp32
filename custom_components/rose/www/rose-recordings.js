@@ -107,10 +107,9 @@ class RoseRecordings extends HTMLElement {
         const title = document.createElement("h2");
         title.textContent = board.title;
         const wake = document.createElement("p");
-        const browserWake = document.createElement("p");
-        browserWake.hidden = true;
         const session = document.createElement("p");
         const bitrate = document.createElement("p");
+        const modelInput = document.createElement("p");
         const transcript = document.createElement("div");
         const tracks = document.createElement("div");
         const grid = document.createElement("div");
@@ -125,20 +124,20 @@ class RoseRecordings extends HTMLElement {
         const wakeTest = this.addMetric(diagnostics, "唤醒词测试", "Wake word test");
         controls.append(diagnostics);
         const conversation = this.addCard(grid, "语音会话", "Voice session");
-        conversation.append(wake, browserWake, session, bitrate, transcript);
+        conversation.append(wake, session, bitrate, modelInput, transcript);
         const recordingsCard = this.addCard(grid, "录音", "Recordings");
         const noRecordings = document.createElement("p");
         noRecordings.textContent = this.zh ? "暂无录音" : "No recordings yet";
         recordingsCard.append(noRecordings, tracks);
         const tools = this.addCard(grid, "浏览器测试与播放", "Browser test and playback");
-        const showWake = (element, detected, source) => {
-          const label = detected ? (this.zh ? "已检测到" : "Detected") : (this.zh ? "未检测到" : "Not detected");
-          element.textContent = `${source} · Hey Jarvis · ${label}`;
-        };
-        this.addBrowserWakeTest(tools, board.id, request.signal, (detected) => {
-          browserWake.hidden = false;
-          showWake(browserWake, detected, this.zh ? "浏览器" : "Browser");
-        });
+        const showSatelliteWake = this.wakeIndicator(wake, this.zh ? "卫星" : "Satellite", request.signal);
+        const browserDiagnostics = document.createElement("dl");
+        browserDiagnostics.className = "diagnostics";
+        const browserWake = this.addMetric(browserDiagnostics, "唤醒词测试", "Wake word test");
+        browserWake.setAttribute("role", "status");
+        const showBrowserWake = this.wakeIndicator(browserWake, this.zh ? "浏览器" : "Browser", request.signal);
+        tools.append(browserDiagnostics);
+        this.addBrowserWakeTest(tools, board.id, request.signal, showBrowserWake);
         this.addUpload(tools, board.id, request.signal);
         list.append(article);
         const path = `${endpoint}/${encodeURIComponent(board.id)}`;
@@ -200,7 +199,7 @@ class RoseRecordings extends HTMLElement {
           wakeTest.textContent = [testLabels[test?.wake_status ?? "idle"], test?.wake_word, test?.wake_count].filter(Boolean).join(" · ");
           actions(data.audio_ready, data.duplex, data.conversation_pending_or_active);
           processing(data);
-          showWake(wake, Boolean(data.wake), this.zh ? "卫星" : "Satellite");
+          showSatelliteWake(data.wake);
           const callState = data.session?.active ? (this.zh ? "通话中" : "In conversation")
             : data.conversation_pending_or_active ? (this.zh ? "正在连接" : "Connecting") : (this.zh ? "空闲" : "Idle");
           const echoState = this.zh ? (data.echo_cancellation ? "HA 回声消除已开启" : "HA 回声消除已关闭")
@@ -210,11 +209,14 @@ class RoseRecordings extends HTMLElement {
           bitrate.textContent = this.zh
             ? `模型输入 ${rate("input")} kbps · 模型输出 ${rate("output")} kbps`
             : `Model input ${rate("input")} kbps · Model output ${rate("output")} kbps`;
-          transcript.replaceChildren(...(data.session?.text ?? []).map(({ role, text, partial }) => {
+          const receivedAt = this.formatTimestamp(data.session?.input_timestamp);
+          modelInput.hidden = !receivedAt;
+          modelInput.textContent = `${this.zh ? "模型输入开始" : "Model input started"} · ${receivedAt}`;
+          transcript.replaceChildren(...(data.session?.text ?? []).map(({ role, text, partial, timestamp }) => {
             const row = document.createElement("p");
             row.className = "text";
             const name = role === "user" ? (this.zh ? "你" : "You") : (this.zh ? "模型" : "Model");
-            row.textContent = `${name} · ${text}${partial ? "…" : ""}`;
+            row.textContent = [name, this.formatTimestamp(timestamp), `${text}${partial ? "…" : ""}`].filter(Boolean).join(" · ");
             return row;
           }));
           for (const [index, track] of trackNames.entries()) {
@@ -274,6 +276,44 @@ class RoseRecordings extends HTMLElement {
     group.append(label, value);
     list.append(group);
     return value;
+  }
+
+  formatTimestamp(timestamp) {
+    if (!Number.isFinite(timestamp)) return "";
+    return new Date(timestamp * 1000).toLocaleString(this._hass.language, {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+    });
+  }
+
+  wakeIndicator(element, source, signal) {
+    let latest;
+    let detected = false;
+    let seen = false;
+    let timer;
+    const render = () => {
+      const label = detected ? (this.zh ? "已检测到" : "Detected") : (this.zh ? "未检测到" : "Not detected");
+      const timestamp = this.formatTimestamp(latest?.timestamp);
+      const lastDetection = timestamp && `${this.zh ? "最近检测" : "Last detection"}: ${timestamp}`;
+      const verification = latest?.status === "confirmed" ? (this.zh ? "复核通过" : "Verified")
+        : latest?.status === "unconfirmed" ? (this.zh ? "未获复核确认" : "Not verified") : "";
+      element.textContent = [source, latest?.phrase ?? "Hey Jarvis", label, lastDetection, verification].filter(Boolean).join(" · ");
+    };
+    render();
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    return (result, fresh = false) => {
+      const event = Number.isFinite(result?.timestamp) ? result : undefined;
+      if (event?.timestamp !== latest?.timestamp) {
+        clearTimeout(timer);
+        detected = Boolean(event && (fresh || seen || Date.now() - event.timestamp * 1000 < 1000));
+        if (detected) timer = setTimeout(() => { detected = false; render(); }, 1000);
+        latest = event;
+        render();
+      } else if (event?.status !== latest?.status) {
+        latest = event;
+        render();
+      }
+      seen = true;
+    };
   }
 
   addControls(card, id, signal) {
@@ -456,7 +496,7 @@ class RoseRecordings extends HTMLElement {
         });
         const result = await response.json().catch(() => null);
         if (!response.ok) throw new Error(result?.message ?? `HTTP ${response.status}`);
-        showResult(result.status !== "not_detected");
+        if (result.status !== "not_detected") showResult(result, true);
         status.textContent = "";
       } catch (error) {
         if (!signal.aborted) status.textContent = `${this.zh ? "测试失败" : "Test failed"} (${error.message})`;
